@@ -5,73 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Smart Share Links — SuperPaste</title>
   <meta name="description" content="Define the message you want shared. Everyone who opens your link gets their own version of it, written for wherever they're posting." />
-  <meta name="theme-color" content="#000000" />
+  <meta property="og:title" content="Smart Share Links — SuperPaste" />
+  <meta property="og:description" content="Define the message, not the copy. Everyone who shares your link gets their own version, written for wherever they're posting." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://superpaste.ai/smart-share" />
+  <meta property="og:image" content="https://superpaste.ai/og-image.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="theme-color" content="#0d0c0a" />
   <link rel="canonical" href="https://superpaste.ai/smart-share" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Ctext x='32' y='42' font-family='-apple-system,sans-serif' font-size='26' font-weight='700' fill='%230071e3' text-anchor='middle'%3E%E2%8C%A5V%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/assets/site.css" />
   <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    :root {
-      --bg: #000;
-      --surface: #0a0a0a;
-      --surface-2: #111;
-      --border: rgba(255,255,255,0.08);
-      --text: #f5f5f7;
-      --text-2: rgba(245,245,247,0.6);
-      --text-3: rgba(245,245,247,0.35);
-      --blue: #0071e3;
-      --green: #30d158;
-      --amber: #ff9f0a;
-      --radius: 16px;
-    }
-
-    body {
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
-      font-size: 17px;
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    nav {
-      position: fixed;
-      top: 0; left: 0; right: 0;
-      z-index: 100;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 40px;
-      height: 60px;
-      background: rgba(0,0,0,0.8);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .nav-logo { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); text-decoration: none; }
-    .nav-back { font-size: 14px; color: var(--text-2); text-decoration: none; }
-    .nav-back:hover { color: var(--text); }
+    
 
     main { max-width: 800px; margin: 0 auto; padding: 110px 24px 100px; }
 
-    .page-label {
-      font-size: 13px; font-weight: 500; letter-spacing: 0.08em;
-      text-transform: uppercase; color: var(--blue); margin-bottom: 14px;
-    }
-
-    h1 { font-size: clamp(30px, 5vw, 44px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.12; margin-bottom: 18px; }
+    h1 { font-size: clamp(30px, 5vw, 44px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; margin-bottom: 18px; }
     h2 { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; margin: 36px 0 14px; }
     p { font-size: 16px; color: var(--text-2); margin-bottom: 14px; }
-    strong { color: var(--text); font-weight: 600; }
-    a { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
-    kbd {
-      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-      font-size: 14px; font-weight: 600; color: var(--text);
-      background: var(--surface-2); border: 1px solid var(--border);
-      border-radius: 6px; padding: 2px 7px;
-    }
+    code { font-family: var(--mono); font-size: 14px; }
 
     .lede { font-size: 19px; margin-bottom: 8px; }
 
@@ -92,10 +44,9 @@
     input[type="text"], input[type="url"], input[type="date"], textarea {
       width: 100%; font-family: inherit; font-size: 16px; line-height: 1.6;
       color: var(--text); background: var(--bg);
-      border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+      border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px;
       resize: vertical;
     }
-    input:focus, textarea:focus { outline: none; border-color: var(--blue); }
     textarea { min-height: 90px; }
     input[type="date"] { max-width: 220px; color-scheme: dark; }
 
@@ -112,21 +63,21 @@
 
     button {
       appearance: none; cursor: pointer; font-family: inherit;
-      font-size: 15px; font-weight: 600; padding: 12px 22px; border-radius: 10px;
+      font-size: 15px; font-weight: 600; padding: 12px 22px; border-radius: var(--radius-sm);
       border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
     }
-    button:hover:not(:disabled) { border-color: rgba(255,255,255,0.2); }
+    button:hover:not(:disabled) { border-color: var(--border-strong); }
     button:disabled { opacity: 0.45; cursor: default; }
-    button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
-    button.primary:hover:not(:disabled) { filter: brightness(1.1); }
+    button.primary { background: var(--blue); border-color: var(--blue); color: var(--accent-ink); }
+    button.primary:hover:not(:disabled) { background: #e2ff70; border-color: #e2ff70; }
 
     .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 
     .errors { margin: 14px 0 0; display: flex; flex-direction: column; gap: 8px; }
     .error {
       font-size: 14px; color: var(--text);
-      background: rgba(255,159,10,0.1); border: 1px solid rgba(255,159,10,0.3);
-      border-radius: 10px; padding: 11px 14px;
+      background: var(--warn-soft); border: 1px solid rgba(255,179,92,0.35);
+      border-radius: var(--radius-sm); padding: 11px 14px;
     }
 
     .status { font-size: 14px; color: var(--text-3); min-height: 20px; }
@@ -134,38 +85,36 @@
     .status.err { color: var(--amber); }
 
     .link-out {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--mono);
       font-size: 13px; line-height: 1.5;
-      background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+      background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
       padding: 12px 14px; overflow-wrap: anywhere; color: var(--text);
       margin-bottom: 14px;
     }
-
 
     .notice {
       display: flex; gap: 10px; align-items: flex-start;
       font-size: 14px; color: var(--text-2);
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; padding: 12px 14px; margin-top: 16px;
+      border-radius: var(--radius-sm); padding: 12px 14px; margin-top: 16px;
     }
     .notice-icon { flex-shrink: 0; }
 
+    .brief dt { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); margin-top: 16px; }
+    .brief dt:first-child { margin-top: 0; }
+    .brief dd { font-size: 15px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
+
     .hidden { display: none !important; }
 
-    footer { border-top: 1px solid var(--border); padding: 40px; text-align: center; font-size: 13px; color: var(--text-2); }
-    footer a { color: var(--text-2); }
-    footer a:hover { color: var(--text); }
-
     @media (max-width: 768px) {
-      nav { padding: 0 20px; }
       main { padding-top: 90px; }
     }
   </style>
 </head>
 <body>
 
-  <nav>
-    <a class="nav-logo" href="/">SuperPaste</a>
+  <nav class="site-nav" aria-label="Primary">
+    <a class="nav-logo" href="/"><span class="key" aria-hidden="true">⌥V</span>SuperPaste</a>
     <a class="nav-back" href="/">← superpaste.ai</a>
   </nav>
 
@@ -188,7 +137,7 @@
         <div class="field">
           <label for="intent">What should people get across? <span class="req">required</span></label>
           <div class="hint">The message, not the wording. Describe the point you want made.</div>
-          <textarea id="intent" maxlength="600" placeholder="Tell people SuperPaste now works free if you bring your own Anthropic API key, and that it pastes straight into whatever you're typing in."></textarea>
+          <textarea id="intent" maxlength="600" placeholder="Tell people SuperPaste now works free if you bring your own API key or a local model, and that it pastes straight into whatever you're typing in."></textarea>
         </div>
 
         <div class="field">
@@ -199,8 +148,8 @@
 
         <div class="field">
           <label for="facts">Facts that must appear</label>
-          <div class="hint">One per line, up to 8. Every post will carry all of them, in the writer's own words.</div>
-          <textarea id="facts" placeholder="Works on macOS 14 and later&#10;Free with your own Anthropic API key&#10;Open source under MIT"></textarea>
+          <div class="hint">One per line, up to 8. Missing fact text is appended verbatim. Check the facts before posting.</div>
+          <textarea id="facts" placeholder="Works on macOS 14 and later&#10;Free with your own API key&#10;Open source under MIT"></textarea>
         </div>
       </div>
 
@@ -219,8 +168,8 @@
         </div>
 
         <div class="field">
-          <label for="prohibited">Claims and phrases to never use</label>
-          <div class="hint">One per line, up to 10. Drafts are checked against these before you see them.</div>
+          <label for="prohibited">Blocked phrases</label>
+          <div class="hint">One per line, up to 10. Normalized phrase matching (including spacing and case), not semantic fact-checking. Review the post before sending.</div>
           <textarea id="prohibited" placeholder="fastest AI tool ever&#10;replaces your team&#10;guaranteed results"></textarea>
         </div>
       </div>
@@ -262,6 +211,8 @@
           <span>An encoded link can't be edited or revoked once you've sent it. To change the campaign, make a new link.</span>
         </div>
       </div>
+      <h2>Review it before you share it</h2>
+      <dl class="card brief" id="canonical-brief"></dl>
     </div>
 
     <div id="preview-wrap" class="hidden">
@@ -272,7 +223,7 @@
 
   </main>
 
-  <footer>
+  <footer class="site-footer site-footer-simple">
     © 2026 SuperPaste &nbsp;·&nbsp; <a href="/privacy">Privacy</a> &nbsp;·&nbsp; <a href="/terms">Terms</a>
   </footer>
 
@@ -297,11 +248,12 @@
     var state = { campaign: null, token: null, link: null };
 
     function lines(value, max) {
-      return value
+      var entries = value
         .split('\n')
         .map(function (line) { return line.trim(); })
-        .filter(function (line) { return line.length > 0; })
-        .slice(0, max);
+        .filter(function (line) { return line.length > 0; });
+      if (entries.length > max) throw new Error('Use at most ' + max + ' entries per field. Nothing was dropped.');
+      return entries;
     }
 
     function status(node, message, kind) {
@@ -418,7 +370,15 @@
       status(el('status'), 'Creating your link…');
       el('create').disabled = true;
 
-      post('/campaigns', readForm()).then(function (result) {
+      var draft;
+      try { draft = readForm(); }
+      catch (err) {
+        el('create').disabled = false;
+        showErrors([err.message]);
+        status(el('status'), '', 'err');
+        return;
+      }
+      post('/campaigns', draft).then(function (result) {
         el('create').disabled = false;
 
         if (!result.ok) {
@@ -431,6 +391,23 @@
         state.token = result.data.id;
         state.link = result.data.url;
         state.campaign = result.data.campaign;
+        // Built with textContent only: every value here came from the form.
+        var brief = el('canonical-brief');
+        brief.textContent = '';
+        [
+          ['Campaign', state.campaign.name],
+          ['Message', state.campaign.intent],
+          ['Facts included verbatim', (state.campaign.requiredFacts || []).join('\n') || 'None'],
+          ['Required link', state.campaign.requiredUrl || 'None'],
+          ['Blocked phrases (normalized matching)', (state.campaign.prohibitedClaims || []).join('\n') || 'None']
+        ].forEach(function (row) {
+          var dt = document.createElement('dt');
+          dt.textContent = row[0];
+          var dd = document.createElement('dd');
+          dd.textContent = row[1];
+          brief.appendChild(dt);
+          brief.appendChild(dd);
+        });
 
         // Point the link at whatever origin this page is served from, so a
         // locally served copy produces links that work locally.

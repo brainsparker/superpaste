@@ -20,11 +20,18 @@ final class PermissionManager: ObservableObject {
     // MARK: - Private
 
     private var pollingTimer: Timer?
-    private let pollingInterval: TimeInterval = 1.0
+    private var currentPollingInterval: TimeInterval?
+    /// Fast while the user is granting permissions in System Settings.
+    private let setupPollingInterval: TimeInterval = 1.0
+    /// Once both are granted, only a slow check for revocation remains;
+    /// app activation and wake also re-check through AppState.
+    private let grantedPollingInterval: TimeInterval = 30.0
+    private let screenProbe: (() -> Bool)?
 
     // MARK: - Initialization
 
-    private init() {
+    init(screenProbe: (() -> Bool)? = nil) {
+        self.screenProbe = screenProbe
         checkPermission()
         checkAccessibilityPermission()
     }
@@ -40,10 +47,11 @@ final class PermissionManager: ObservableObject {
     /// Recording is granted, so if we can see at least one, we have permission.
     @discardableResult
     func checkPermission() -> Bool {
+        if let screenProbe {
+            return recordScreenRecording(screenProbe())
+        }
         if CGPreflightScreenCaptureAccess() {
-            screenRecordingEnabled = true
-            mayNeedRelaunch = false
-            return true
+            return recordScreenRecording(true)
         }
 
         // Capability probe: kCGWindowName for other apps is only populated when Screen Recording is allowed.
@@ -65,11 +73,15 @@ final class PermissionManager: ObservableObject {
             return !windowName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
 
-        if hasAccess {
-            screenRecordingEnabled = true
-            mayNeedRelaunch = false
-        }
-        return hasAccess
+        return recordScreenRecording(hasAccess)
+    }
+
+    /// Publishes only real changes; every assignment to a @Published value
+    /// fires objectWillChange and re-renders every observing view.
+    private func recordScreenRecording(_ enabled: Bool) -> Bool {
+        if screenRecordingEnabled != enabled { screenRecordingEnabled = enabled }
+        if enabled && mayNeedRelaunch { mayNeedRelaunch = false }
+        return enabled
     }
 
     /// Check the current Accessibility permission status.
@@ -77,26 +89,47 @@ final class PermissionManager: ObservableObject {
     @discardableResult
     func checkAccessibilityPermission() -> Bool {
         let enabled = AXIsProcessTrusted()
-        accessibilityEnabled = enabled
+        if accessibilityEnabled != enabled { accessibilityEnabled = enabled }
         return enabled
     }
 
     /// Start polling for permission changes.
     /// Useful when the user is expected to enable permission in System Settings.
     func startPolling() {
-        stopPolling()
-        pollingTimer = Timer.scheduledTimer(withTimeInterval: pollingInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.checkPermission()
-                self?.checkAccessibilityPermission()
-            }
-        }
+        pollingTick()
     }
 
     /// Stop polling for permission changes.
     func stopPolling() {
         pollingTimer?.invalidate()
         pollingTimer = nil
+        currentPollingInterval = nil
+    }
+
+    var pollingInterval: TimeInterval? { currentPollingInterval }
+
+    private func pollingTick() {
+        checkPermission()
+        checkAccessibilityPermission()
+        schedulePolling()
+    }
+
+    /// Re-picks the polling rate after an out-of-band check (app activation,
+    /// wake) noticed a change. Does nothing unless polling was started.
+    func adjustPollingInterval() {
+        guard currentPollingInterval != nil else { return }
+        schedulePolling()
+    }
+
+    private func schedulePolling() {
+        let granted = screenRecordingEnabled && accessibilityEnabled
+        let interval = granted ? grantedPollingInterval : setupPollingInterval
+        guard interval != currentPollingInterval else { return }
+        pollingTimer?.invalidate()
+        currentPollingInterval = interval
+        pollingTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollingTick() }
+        }
     }
 
     /// Request Screen Recording permission and open System Settings.

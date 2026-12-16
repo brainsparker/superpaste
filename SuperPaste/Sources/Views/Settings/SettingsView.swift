@@ -27,12 +27,11 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject private var updateController = UpdateController.shared
-    @State private var selectedTab: SettingsTab = .about
 
     var body: some View {
         NavigationSplitView {
             // Sidebar
-            List(SettingsTab.allCases, selection: $selectedTab) { tab in
+            List(SettingsTab.allCases, selection: $appState.settingsTab) { tab in
                 HStack {
                     Label(tab.rawValue, systemImage: tab.icon)
                     Spacer()
@@ -49,7 +48,7 @@ struct SettingsView: View {
             .navigationSplitViewColumnWidth(160)
         } detail: {
             // Content
-            switch selectedTab {
+            switch appState.settingsTab {
             case .about:
                 AboutPage()
             case .quickStart:

@@ -17,7 +17,7 @@ struct PermissionsView: View {
                 permissionCard(
                     icon: "rectangle.inset.filled.and.cursorarrow",
                     title: "Screen Recording",
-                    description: "SuperPaste captures your active window when you press Option V. Screenshots are only taken on-demand and never stored.",
+                    description: "SuperPaste captures your active window when you press \(HotkeyPreset.current.displayName). Screenshots are only taken on-demand and never stored.",
                     isEnabled: appState.screenRecordingEnabled,
                     showsRelaunchHelp: appState.shouldOfferPermissionRelaunch && !appState.screenRecordingEnabled,
                     onOpen: { appState.openScreenRecordingSettings() },

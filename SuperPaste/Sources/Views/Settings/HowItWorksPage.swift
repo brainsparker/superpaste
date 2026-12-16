@@ -16,7 +16,7 @@ struct HowItWorksPage: View {
                 // Steps
                 VStack(alignment: .leading, spacing: 16) {
                     StepRow(number: 1, title: "Place your cursor where you want text", description: "Email, Slack, a form, a document \u{2014} anywhere.")
-                    StepRow(number: 2, title: "Press \u{2325}V", description: "SuperPaste takes one active-window snapshot and reads the room.")
+                    StepRow(number: 2, title: "Press \(HotkeyPreset.current.shortName)", description: "SuperPaste takes one active-window snapshot and reads the room.")
                     StepRow(number: 3, title: "Text appears automatically", description: "No \u{2318}V needed. It just arrives.")
                 }
                 .padding()

@@ -27,6 +27,26 @@ enum HUDPosition: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Index of the screen showing most of `windowFrame`.
+    /// - Parameters:
+    ///   - windowFrame: global display coordinates, origin at the top-left of
+    ///     the primary screen (as reported by Accessibility and CGWindowList).
+    ///   - screenFrames: AppKit screen frames, origin at the bottom-left of the
+    ///     primary screen, which is `screenFrames[0]`.
+    static func screenIndex(containing windowFrame: CGRect?, screenFrames: [CGRect]) -> Int? {
+        guard let windowFrame, let primary = screenFrames.first else { return nil }
+        let flipped = CGRect(x: windowFrame.minX, y: primary.maxY - windowFrame.maxY,
+                             width: windowFrame.width, height: windowFrame.height)
+        var best: (index: Int, area: CGFloat)?
+        for (index, screen) in screenFrames.enumerated() {
+            let overlap = screen.intersection(flipped)
+            guard !overlap.isNull else { continue }
+            let area = overlap.width * overlap.height
+            if area > 0, area > (best?.area ?? 0) { best = (index, area) }
+        }
+        return best?.index
+    }
+
     /// Calculate the origin point for the HUD window
     func origin(hudSize: CGSize, screenFrame: CGRect, margin: CGFloat = 16) -> CGPoint {
         switch self {

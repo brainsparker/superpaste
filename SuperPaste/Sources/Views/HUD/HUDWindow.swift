@@ -35,6 +35,7 @@ final class HUDPanel: NSPanel {
 @MainActor
 final class HUDWindowController: ObservableObject {
     private var panel: HUDPanel?
+    private var visibilityGeneration = 0
     private var hostingView: NSHostingView<HUDContentView>?
     private let hudState: HUDState
     private var cancellables = Set<AnyCancellable>()
@@ -55,7 +56,10 @@ final class HUDWindowController: ObservableObject {
     }
 
     func show() {
+        visibilityGeneration += 1
         guard panel == nil else {
+            panel?.alphaValue = 1
+            panel?.orderFrontRegardless()
             resizeToFit()
             return
         }
@@ -66,7 +70,10 @@ final class HUDWindowController: ObservableObject {
         // Create SwiftUI content
         let contentView = HUDContentView(hudState: hudState)
         let hostingView = NSHostingView(rootView: contentView)
-        hostingView.sizingOptions = [.intrinsicContentSize]
+        // The controller sets the panel frame itself. Letting the hosting view
+        // resize the window too moves it from the bottom-left corner first,
+        // which shows as a jump before the origin is corrected.
+        hostingView.sizingOptions = []
         hostingView.frame = panel.contentView?.bounds ?? .zero
         hostingView.autoresizingMask = [.width, .height]
 
@@ -85,6 +92,8 @@ final class HUDWindowController: ObservableObject {
 
     func hide() {
         guard let panel = panel else { return }
+        visibilityGeneration += 1
+        let generation = visibilityGeneration
 
         // Use explicit animation with completion
         NSAnimationContext.runAnimationGroup { context in
@@ -94,13 +103,16 @@ final class HUDWindowController: ObservableObject {
             panel.animator().alphaValue = 0
         } completionHandler: { [weak self] in
             DispatchQueue.main.async {
-                self?.panel?.orderOut(nil)
-                self?.panel = nil
-                self?.hostingView = nil
+                guard let self, self.visibilityGeneration == generation, self.panel === panel else { return }
+                panel.orderOut(nil)
+                self.panel = nil
+                self.hostingView = nil
             }
         }
     }
 
+    /// Size and position are applied in one setFrame, anchored to the
+    /// configured corner, so a height change never moves the opposite edge.
     private func resizeToFit() {
         guard let panel, let hostingView else { return }
 
@@ -108,26 +120,21 @@ final class HUDWindowController: ObservableObject {
         hostingView.layoutSubtreeIfNeeded()
 
         let fittingSize = hostingView.fittingSize
-        guard fittingSize.width > 0, fittingSize.height > 0 else { return }
+        guard fittingSize.width > 0, fittingSize.height > 0,
+              let screen = targetScreen() else { return }
 
-        panel.setContentSize(fittingSize)
-        updatePosition()
+        let origin = hudState.position.origin(hudSize: fittingSize, screenFrame: screen.visibleFrame, margin: 16)
+        let frame = NSRect(origin: origin, size: fittingSize).integral
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+        }
     }
 
-    func updatePosition() {
-        guard let panel = panel,
-              let screen = NSScreen.main else { return }
-
-        let screenFrame = screen.visibleFrame
-        let panelSize = panel.frame.size
-        let position = hudState.position
-
-        let origin = position.origin(
-            hudSize: panelSize,
-            screenFrame: screenFrame,
-            margin: 16
-        )
-
-        panel.setFrameOrigin(origin)
+    private func targetScreen() -> NSScreen? {
+        let screens = NSScreen.screens
+        if let index = HUDPosition.screenIndex(containing: hudState.anchorWindowFrame, screenFrames: screens.map(\.frame)) {
+            return screens[index]
+        }
+        return NSScreen.main ?? screens.first
     }
 }

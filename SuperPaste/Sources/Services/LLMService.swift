@@ -13,6 +13,8 @@ final class LLMService {
         case rateLimited
         case dailyLimitReached
         case trialExpired
+        case trialSignInRequired
+        case trialEmailUnverified
         case licenseInvalid
         case serverError(Int)
         case timeout
@@ -38,6 +40,20 @@ final class LLMService {
         case campaignBlocked(String)
         /// Magic Copy needs the SuperPaste backend, not a bring-your-own provider.
         case shareUnavailableInBYOKMode
+        /// Hosted: the AI provider behind the Worker is overloaded or rate
+        /// limiting it. Not the user's quota.
+        case upstreamBusy
+        /// Hosted: the AI provider behind the Worker returned an error.
+        case upstreamError
+        /// Hosted: the shared trial capacity for today is used up. Distinct
+        /// from the user's own daily limit (`dailyLimitReached`).
+        case serviceBusy
+        /// Hosted: the route or method doesn't exist, so this build and the
+        /// service disagree about the API.
+        case serviceOutOfDate(Int)
+        /// Hosted: an error code this build doesn't know, with the server's
+        /// own human-readable explanation.
+        case serverMessage(Int, String)
 
         var errorDescription: String? {
             switch self {
@@ -47,6 +63,10 @@ final class LLMService {
                 return "Rate limited. Try again in a moment."
             case .dailyLimitReached:
                 return "Daily limit reached. Resets at midnight."
+            case .trialSignInRequired:
+                return "Sign in to your verified trial account in Settings."
+            case .trialEmailUnverified:
+                return "Verify your email with the sign-in provider, then sign in again."
             case .trialExpired:
                 return "Your free trial has ended."
             case .licenseInvalid:
@@ -83,6 +103,16 @@ final class LLMService {
                 return reason
             case .shareUnavailableInBYOKMode:
                 return "Magic Copy needs the SuperPaste backend."
+            case .upstreamBusy:
+                return "The AI provider is busy. Try again in a moment."
+            case .upstreamError:
+                return "The AI provider returned an error."
+            case .serviceBusy:
+                return "Today's shared trial capacity is used up."
+            case .serviceOutOfDate(let code):
+                return "The SuperPaste service didn't recognize this request (\(code))."
+            case .serverMessage(_, let message):
+                return message
             }
         }
 
@@ -94,6 +124,10 @@ final class LLMService {
                 return "Too many requests \u{2014} wait a moment and try again."
             case .dailyLimitReached:
                 return "Daily limit reached. Resets at midnight."
+            case .trialSignInRequired:
+                return "Sign in to your trial account in Settings before pasting."
+            case .trialEmailUnverified:
+                return "Verify your email, then sign in again in Settings."
             case .trialExpired:
                 return "Trial ended \u{2014} subscribe or add your own API key"
             case .licenseInvalid:
@@ -128,6 +162,16 @@ final class LLMService {
                 return reason
             case .shareUnavailableInBYOKMode:
                 return "Magic Copy works through the SuperPaste service \u{2014} switch your provider in Settings to use it."
+            case .upstreamBusy:
+                return "The AI provider is overloaded right now \u{2014} not your limit. Try again in a moment."
+            case .upstreamError:
+                return "The AI provider had a problem with that request. Try again in a moment."
+            case .serviceBusy:
+                return "SuperPaste's free trial capacity for today is used up. It resets tomorrow, or add your own API key in Settings."
+            case .serviceOutOfDate:
+                return "This version of SuperPaste is out of sync with the service. Check for updates in the menu bar."
+            case .serverMessage(_, let message):
+                return message
             }
         }
     }
@@ -154,9 +198,18 @@ final class LLMService {
         return config
     }
 
+    static func config(for provider: LLMProviderID) -> LLMProviderConfig {
+        guard let data = UserDefaults.standard.data(forKey: "llmProviderConfig.\(provider.rawValue)"),
+              let config = try? JSONDecoder().decode(LLMProviderConfig.self, from: data), config.provider == provider else {
+            return .init(provider: provider, model: provider.defaultModel, customEndpoint: "")
+        }
+        return config
+    }
+
     static func saveConfig(_ config: LLMProviderConfig) {
         guard let data = try? JSONEncoder().encode(config) else { return }
         UserDefaults.standard.set(data, forKey: "llmProviderConfig")
+        UserDefaults.standard.set(data, forKey: "llmProviderConfig.\(config.provider.rawValue)")
     }
 
     /// Applies common headers that identify the request as coming from SuperPaste
@@ -220,7 +273,7 @@ final class LLMService {
             guard let endpoint = config.resolvedEndpoint else {
                 throw LLMError.providerNotConfigured
             }
-            let apiKey = UserCredentialStore.apiKey(for: config.provider)
+            let apiKey = UserCredentialStore.apiKey(for: config.provider, endpoint: endpoint)
             let model = try await resolveModel(for: config, endpoint: endpoint, apiKey: apiKey)
             return try await processWithOpenAICompatible(
                 baseURL: endpoint,
@@ -316,9 +369,7 @@ final class LLMService {
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         Self.applyAttributionHeaders(&urlRequest)
-        if let licenseKey = LicenseService.shared.currentLicenseKey, !licenseKey.isEmpty {
-            urlRequest.setValue(licenseKey, forHTTPHeaderField: "X-License-Key")
-        }
+        try await applyHostedCredentials(&urlRequest)
         urlRequest.timeoutInterval = APIConfig.timeoutInterval
         urlRequest.httpBody = try JSONEncoder().encode(request)
 
@@ -358,9 +409,7 @@ final class LLMService {
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         Self.applyAttributionHeaders(&urlRequest)
-        if let licenseKey = LicenseService.shared.currentLicenseKey, !licenseKey.isEmpty {
-            urlRequest.setValue(licenseKey, forHTTPHeaderField: "X-License-Key")
-        }
+        try await applyHostedCredentials(&urlRequest)
         urlRequest.timeoutInterval = APIConfig.timeoutInterval
 
         do {
@@ -372,6 +421,16 @@ final class LLMService {
         return try await sendHostedRequest(urlRequest)
     }
 
+    private func applyHostedCredentials(_ request: inout URLRequest) async throws {
+        if let key = LicenseService.shared.currentLicenseKey, !key.isEmpty {
+            request.setValue(key, forHTTPHeaderField: "X-License-Key")
+        } else {
+            let authorization = try await TrialAccountService.shared.authorizationHeader()
+            try Task.checkCancellation()
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
+    }
+
     /// Shared tail of every hosted-backend call: status mapping and the
     /// Anthropic-shaped response parse. Used by normal pastes and Magic Copy.
     private func sendHostedRequest(_ urlRequest: URLRequest) async throws -> String {
@@ -381,38 +440,69 @@ final class LLMService {
             throw LLMError.invalidResponse
         }
 
-        switch httpResponse.statusCode {
-        case 200...299:
-            break
-        case 402:
-            throw LLMError.trialExpired
-        case 403:
-            throw LLMError.licenseInvalid
-        case 422:
-            // Magic Copy only: the campaign link is unusable, or the draft broke
-            // one of the campaign's guardrails and must not be pasted.
-            let body = try? JSONDecoder().decode(WorkerErrorResponse.self, from: data)
-            switch body?.error {
-            case "campaign_expired":
-                throw LLMError.campaignExpired
-            case "campaign_blocked":
-                throw LLMError.campaignBlocked(
-                    body?.message ?? "That draft broke one of the campaign's rules \u{2014} nothing was pasted."
-                )
-            default:
-                throw LLMError.campaignInvalid
+        if let milliseconds = httpResponse.value(forHTTPHeaderField: "X-SuperPaste-Trial-Expires-At").flatMap(Double.init), milliseconds.isFinite {
+            await TrialAccountService.shared.recordTrialExpiration(Date(timeIntervalSince1970: milliseconds/1000), authorization: urlRequest.value(forHTTPHeaderField: "Authorization"))
+        }
+        guard (200...299).contains(httpResponse.statusCode) else {
+            let failure = Self.hostedError(status: httpResponse.statusCode, data: data)
+            if case .trialExpired = failure {
+                await TrialAccountService.shared.recordTrialExpiration(Date(), authorization: urlRequest.value(forHTTPHeaderField: "Authorization"))
             }
-        case 429:
-            if let errorBody = try? JSONDecoder().decode(WorkerErrorResponse.self, from: data),
-               errorBody.error == "rate_limited" {
-                throw LLMError.dailyLimitReached
-            }
-            throw LLMError.rateLimited
-        default:
-            throw LLMError.serverError(httpResponse.statusCode)
+            throw failure
         }
 
         return try parseAnthropicResponse(data: data)
+    }
+
+    /// Maps a non-2xx Worker response to the error the user sees.
+    static func hostedError(status: Int, data: Data) -> LLMError {
+        let body = try? JSONDecoder().decode(WorkerErrorResponse.self, from: data)
+        switch (status, body?.error) {
+        case (401...403, _):
+            return hostedAccessError(status: status, data: data)
+        case (422, "campaign_expired"):
+            return .campaignExpired
+        case (422, "campaign_blocked"):
+            return .campaignBlocked(serverMessage(body) ?? "That draft broke one of the campaign's rules \u{2014} nothing was pasted.")
+        case (422, _):
+            // Magic Copy only: the campaign link is unusable.
+            return .campaignInvalid
+        case (429, "rate_limited"):
+            return .dailyLimitReached
+        case (_, "upstream_busy"):
+            return .upstreamBusy
+        case (_, "upstream_error"):
+            return .upstreamError
+        case (_, "service_busy"):
+            return .serviceBusy
+        case (_, "not_found"), (_, "method_not_allowed"), (404, _), (405, _):
+            return .serviceOutOfDate(status)
+        case (429, _):
+            return .rateLimited
+        default:
+            if let message = serverMessage(body) { return .serverMessage(status, message) }
+            return .serverError(status)
+        }
+    }
+
+    /// The Worker's human-readable explanation, bounded so a misbehaving
+    /// proxy can't flood the HUD.
+    private static func serverMessage(_ body: WorkerErrorResponse?) -> String? {
+        guard let message = body?.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { return nil }
+        return message.count > 200 ? String(message.prefix(199)) + "\u{2026}" : message
+    }
+
+    /// Only our explicit entitlement error codes can change account/trial UI.
+    /// An upstream 401/402 must not look like a signed-out or expired trial.
+    static func hostedAccessError(status: Int, data: Data) -> LLMError {
+        let code = (try? JSONDecoder().decode(WorkerErrorResponse.self, from: data))?.error
+        switch (status, code) {
+        case (401, "trial_sign_in_required"), (401, "trial_session_invalid"): return .trialSignInRequired
+        case (402, "trial_expired"): return .trialExpired
+        case (403, "trial_email_unverified"): return .trialEmailUnverified
+        case (403, "license_invalid"): return .licenseInvalid
+        default: return .serverError(status)
+        }
     }
 
     // MARK: - Anthropic direct
@@ -517,11 +607,11 @@ final class LLMService {
             throw LLMError.serverError(httpResponse.statusCode)
         }
 
-        return try parseAnthropicResponse(data: data)
+        return Self.cleanDirectOutput(try parseAnthropicResponse(data: data))
     }
 
     /// Parse an Anthropic-format response body.
-    private func parseAnthropicResponse(data: Data) throws -> String {
+    func parseAnthropicResponse(data: Data) throws -> String {
         let anthropicResponse: AnthropicResponse
         do {
             anthropicResponse = try JSONDecoder().decode(AnthropicResponse.self, from: data)
@@ -533,19 +623,16 @@ final class LLMService {
             throw LLMError.serverError(500)
         }
 
-        guard let content = anthropicResponse.content,
-              let firstContent = content.first,
-              firstContent.type == "text",
-              let text = firstContent.text,
-              !text.isEmpty else {
-            throw LLMError.emptyResponse
-        }
-
+        let text = (anthropicResponse.content ?? []).filter { $0.type == "text" }.compactMap(\.text).joined(separator: "\n")
         if anthropicResponse.stop_reason == "max_tokens" {
             throw LLMError.truncatedResponse
         }
 
+        guard anthropicResponse.stop_reason == "end_turn" || anthropicResponse.stop_reason == "stop_sequence" else {
+            throw LLMError.invalidResponse
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw LLMError.emptyResponse }
         if trimmed.contains(APIConfig.unclearSentinel) {
             throw LLMError.unclearContext
         }
@@ -576,11 +663,12 @@ final class LLMService {
         }
     }
 
-    private struct OpenAIResponse: Decodable {
+    struct OpenAIResponse: Decodable {
         let choices: [Choice]?
         let error: OpenAIError?
 
         struct Choice: Decodable {
+            let finish_reason: String?
             let message: Message
             struct Message: Decodable {
                 let content: String?
@@ -685,6 +773,10 @@ final class LLMService {
             throw LLMError.serverError(httpResponse.statusCode)
         }
 
+        return Self.cleanDirectOutput(try parseOpenAIResponse(data: data))
+    }
+
+    func parseOpenAIResponse(data: Data) throws -> String {
         let openAIResponse: OpenAIResponse
         do {
             openAIResponse = try JSONDecoder().decode(OpenAIResponse.self, from: data)
@@ -705,7 +797,10 @@ final class LLMService {
             throw LLMError.emptyResponse
         }
 
+        if choice.finish_reason == "length" { throw LLMError.truncatedResponse }
+        guard choice.finish_reason == "stop" else { throw LLMError.invalidResponse }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw LLMError.emptyResponse }
         if trimmed.contains(APIConfig.unclearSentinel) {
             throw LLMError.unclearContext
         }
@@ -716,8 +811,9 @@ final class LLMService {
     // MARK: - Shared
 
     private func performRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
         do {
-            return try await URLSession.shared.data(for: request)
+            return try await ProviderTransport.session.data(for: request)
         } catch let error as URLError where error.code == .timedOut {
             throw LLMError.timeout
         } catch {
@@ -725,12 +821,72 @@ final class LLMService {
         }
     }
 
-    private func buildTextPrompt(context: ScreenCaptureService.CapturedContext) -> String {
+    func buildTextPrompt(context: ScreenCaptureService.CapturedContext, now: Date = Date()) -> String {
+        Self.buildTextPrompt(appName: context.appName, windowTitle: context.windowTitle, now: now)
+    }
+
+    static func buildTextPrompt(appName: String?, windowTitle: String?, now: Date = Date()) -> String {
         var parts: [String] = []
-        if let app = context.appName { parts.append("Application: \(app)") }
-        if let window = context.windowTitle, !window.isEmpty { parts.append("Window: \(window)") }
+        if let appName { parts.append("Application: \(appName)") }
+        if let windowTitle, !windowTitle.isEmpty { parts.append("Window: \(windowTitle)") }
+        parts.append("Today's date: \(promptDate(now))")
         parts.append("")
-        parts.append("Generate the appropriate response based on what you see.")
+        parts.append("Write only the text for the focused field, based on what you see.")
         return parts.joined(separator: "\n")
+    }
+
+    static func promptDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEEE, MMMM d, yyyy"
+        return formatter.string(from: date)
+    }
+
+    /// Direct providers get the same rules as the Worker prompt but follow
+    /// them less reliably. Undo the three most common slips, each only when
+    /// it wraps or leads the whole output, so legitimate content survives.
+    static func cleanDirectOutput(_ text: String) -> String {
+        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // A leading "Here's your reply:" line, when something follows it.
+        if let newline = result.firstIndex(of: "\n") {
+            let first = result[..<newline].trimmingCharacters(in: .whitespaces)
+            let lower = first.lowercased()
+            let rest = result[result.index(after: newline)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if (lower.hasPrefix("here's") || lower.hasPrefix("here is") || lower.hasPrefix("here\u{2019}s")),
+               first.hasSuffix(":"), !rest.isEmpty {
+                result = rest
+            }
+        }
+
+        // One markdown fence pair around everything.
+        var lines = result.components(separatedBy: "\n")
+        if lines.count >= 3,
+           lines[0].trimmingCharacters(in: .whitespaces).hasPrefix("\u{60}\u{60}\u{60}"),
+           lines[lines.count - 1].trimmingCharacters(in: .whitespaces) == "\u{60}\u{60}\u{60}" {
+            let opener = lines[0].trimmingCharacters(in: .whitespaces).dropFirst(3)
+            // An opener like ```swift carries a language tag; one with spaces is prose.
+            if !opener.contains(" ") {
+                lines.removeFirst()
+                lines.removeLast()
+                let inner = lines.joined(separator: "\n")
+                if !inner.contains("\u{60}\u{60}\u{60}") {
+                    result = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+
+        // One pair of quotes around everything, when no other quote of that
+        // kind appears inside (so a reply that merely starts and ends with
+        // separate quotations is left alone).
+        for (open, close) in [("\"", "\""), ("\u{201C}", "\u{201D}")] where result.count >= 2 {
+            guard result.hasPrefix(open), result.hasSuffix(close) else { continue }
+            let inner = String(result.dropFirst().dropLast())
+            if !inner.contains(open), !inner.contains(close), !inner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            break
+        }
+        return result
     }
 }

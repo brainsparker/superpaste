@@ -96,11 +96,29 @@ struct WelcomeView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Private by design")
                     .font(.caption.weight(.semibold))
-                Text("One active-window screenshot, on demand, sent to the SuperPaste backend and immediately discarded. No recording, no storage, no continuous monitoring.")
+                Text(privacyDetail)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
         }
+    }
+
+    /// Where the screenshot goes depends on the provider, so the promise has
+    /// to as well.
+    private var privacyDetail: String {
+        let config = appState.providerConfig
+        let destination: String
+        switch config.provider {
+        case .superpaste:
+            destination = "sent to the SuperPaste service to write your text, then discarded"
+        case _ where config.provider.isLocal && config.resolvedEndpoint.map(LocalEndpoint.isLoopback) == true:
+            destination = "sent to the model running on this Mac. It never leaves your computer"
+        case _ where config.provider.requiresAPIKey:
+            destination = "sent directly to \(config.provider.displayName) with your own key, not through SuperPaste"
+        default:
+            destination = "sent directly to the server you configured, not through SuperPaste"
+        }
+        return "One active-window screenshot, only when you press the shortcut, \(destination). No recording, no storage, no continuous monitoring."
     }
 
     // MARK: - CTA
@@ -116,11 +134,11 @@ struct WelcomeView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
 
-            Text("Two one-time permissions, then a practice paste")
+            Text("Two one-time permissions, account sign-in, then a practice paste")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
 
-            Text("7-day free trial \u{00B7} no card required \u{00B7} $5/month after \u{2014} or free with your own API key")
+            Text("7-day trial with verified sign-in \u{00B7} no card required \u{00B7} $5/month after \u{2014} or free with your own API key")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }

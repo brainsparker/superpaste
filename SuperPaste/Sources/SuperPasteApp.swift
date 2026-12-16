@@ -1,12 +1,32 @@
 import SwiftUI
 import Darwin
 
+/// Startup that must not wait for a window: the HUD and permission polling
+/// have to work for a menu-bar-only session where the main window never opens.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var hudManager: HUDManager?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // First: a run from the DMG or Downloads quits and reopens from
+        // /Applications, so don't start services in the copy that's leaving.
+        ApplicationsFolderMover.offerMoveIfNeeded()
+
+        let appState = AppState.shared
+        if hudManager == nil {
+            hudManager = HUDManager(hudState: appState.hudState)
+            hudManager?.setupKeyboardMonitoring()
+        }
+        appState.setup()
+    }
+}
+
 /// SuperPaste main application entry point
 @main
 struct SuperPasteApp: App {
-    @StateObject private var appState = AppState()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var appState = AppState.shared
     @StateObject private var updateController = UpdateController.shared
-    @State private var hudManager: HUDManager?
 
     init() {
         if CommandLine.arguments.contains("--permissions-status") {
@@ -19,9 +39,6 @@ struct SuperPasteApp: App {
         WindowGroup {
             MainWindowView()
                 .environmentObject(appState)
-                .onAppear {
-                    setupApp()
-                }
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
@@ -29,12 +46,12 @@ struct SuperPasteApp: App {
         .commands {
             // Remove unwanted menu items
             CommandGroup(replacing: .newItem) {}
-        }
-
-        // Settings window (⌘,)
-        Settings {
-            SettingsView()
-                .environmentObject(appState)
+            // Settings lives in an AppKit window (see SettingsWindowController),
+            // so the standard ⌘, item routes there.
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { appState.openSettings() }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
         }
 
         // Menu bar presence — the only ambient signal that the hotkey is
@@ -70,20 +87,5 @@ struct SuperPasteApp: App {
         if appState.isPaused { return "pause.circle" }
         if appState.isProcessing { return "ellipsis.circle" }
         return "option"
-    }
-
-    private func setupApp() {
-        // First: a run from the DMG or Downloads quits and reopens from
-        // /Applications, so don't start services in the copy that's leaving.
-        ApplicationsFolderMover.offerMoveIfNeeded()
-
-        // Initialize HUD manager
-        if hudManager == nil {
-            hudManager = HUDManager(hudState: appState.hudState)
-            hudManager?.setupKeyboardMonitoring()
-        }
-
-        // Register hotkey and start services
-        appState.setup()
     }
 }

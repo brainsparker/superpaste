@@ -42,8 +42,8 @@ struct MenuBarView: View {
                 .disabled(!updateController.canCheckForUpdates)
             }
 
-            SettingsLink {
-                Text("Settings…")
+            Button("Settings…") {
+                appState.openSettings()
             }
 
             Divider()
@@ -66,8 +66,8 @@ struct MenuBarView: View {
             Text("Paused — hotkey released")
         } else if appState.isProcessing {
             Text("Working…")
-        } else if let provider = UserCredentialStore.activeProvider(for: appState.providerConfig) {
-            Text("Ready (\(provider.displayName)) — \(HotkeyPreset.current.shortName)")
+        } else if appState.usingOwnAPIKey {
+            Text("Ready (\(appState.providerConfig.provider.displayName)) — \(HotkeyPreset.current.shortName)")
         } else if appState.isLicensed {
             Text("Ready — \(HotkeyPreset.current.shortName)")
         } else if let days = appState.trialDaysRemaining {

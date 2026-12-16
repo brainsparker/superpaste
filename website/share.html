@@ -8,70 +8,23 @@
   <!-- Content comes from a user-supplied link, so this page stays out of search results. -->
   <meta name="robots" content="noindex, nofollow" />
   <meta name="referrer" content="no-referrer" />
-  <meta name="theme-color" content="#000000" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Ctext x='32' y='42' font-family='-apple-system,sans-serif' font-size='26' font-weight='700' fill='%230071e3' text-anchor='middle'%3E%E2%8C%A5V%3C/text%3E%3C/svg%3E" />
+  <meta property="og:title" content="Help share this — SuperPaste" />
+  <meta property="og:description" content="Copy this link, then press Option V wherever you're posting. SuperPaste writes your own version for that platform." />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="SuperPaste" />
+  <meta property="og:image" content="https://superpaste.ai/og-image.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="theme-color" content="#0d0c0a" />
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/assets/site.css" />
   <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    :root {
-      --bg: #000;
-      --surface: #0a0a0a;
-      --surface-2: #111;
-      --border: rgba(255,255,255,0.08);
-      --text: #f5f5f7;
-      --text-2: rgba(245,245,247,0.6);
-      --text-3: rgba(245,245,247,0.35);
-      --blue: #0071e3;
-      --green: #30d158;
-      --radius: 16px;
-    }
-
-    body {
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
-      font-size: 17px;
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    nav {
-      position: fixed;
-      top: 0; left: 0; right: 0;
-      z-index: 100;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 40px;
-      height: 60px;
-      background: rgba(0,0,0,0.8);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .nav-logo { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); text-decoration: none; }
-    .nav-back { font-size: 14px; color: var(--text-2); text-decoration: none; }
-    .nav-back:hover { color: var(--text); }
+    
 
     main { max-width: 720px; margin: 0 auto; padding: 110px 24px 100px; }
 
-    .page-label {
-      font-size: 13px; font-weight: 500; letter-spacing: 0.08em;
-      text-transform: uppercase; color: var(--blue); margin-bottom: 14px;
-    }
-
-    h1 { font-size: clamp(28px, 4.5vw, 40px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; margin-bottom: 16px; }
+    h1 { font-size: clamp(28px, 4.5vw, 40px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.15; margin-bottom: 16px; }
     h2 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 10px; }
     p { font-size: 16px; color: var(--text-2); margin-bottom: 14px; }
-    strong { color: var(--text); font-weight: 600; }
-    a { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
-    kbd {
-      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-      font-size: 14px; font-weight: 600; color: var(--text);
-      background: var(--surface-2); border: 1px solid var(--border);
-      border-radius: 6px; padding: 2px 7px;
-    }
 
     .card {
       background: var(--surface-2);
@@ -100,8 +53,8 @@
     .steps { display: flex; flex-direction: column; gap: 14px; margin: 18px 0 4px; }
     .step { display: flex; gap: 14px; align-items: flex-start; }
     .step-num {
-      flex-shrink: 0; width: 26px; height: 26px; border-radius: 50%;
-      background: var(--blue); color: #fff; font-size: 14px; font-weight: 700;
+      flex-shrink: 0; width: 26px; height: 26px; border-radius: var(--radius-sm); font-family: var(--mono);
+      background: var(--blue); color: var(--accent-ink); font-size: 14px; font-weight: 700;
       display: flex; align-items: center; justify-content: center; margin-top: 2px;
     }
     .step p { margin: 0; }
@@ -115,49 +68,44 @@
 
     button {
       appearance: none; cursor: pointer; font-family: inherit;
-      font-size: 15px; font-weight: 600; padding: 12px 22px; border-radius: 10px;
+      font-size: 15px; font-weight: 600; padding: 12px 22px; border-radius: var(--radius-sm);
       border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
     }
-    button:hover:not(:disabled) { border-color: rgba(255,255,255,0.2); }
-    button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
-    button.primary:hover { filter: brightness(1.1); }
+    button:hover:not(:disabled) { border-color: var(--border-strong); }
+    button.primary { background: var(--blue); border-color: var(--blue); color: var(--accent-ink); }
+    button.primary:hover:not(:disabled) { background: #e2ff70; border-color: #e2ff70; }
 
     .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 18px; }
     .cta {
       display: inline-block; padding: 12px 22px; background: var(--blue);
-      color: #fff; border-radius: 10px; font-weight: 600; text-decoration: none;
+      color: var(--accent-ink); border-radius: var(--radius-sm); font-weight: 600; text-decoration: none;
     }
-    .cta:hover { filter: brightness(1.1); }
+    .cta:hover { background: #e2ff70; }
 
     .status { font-size: 14px; color: var(--text-3); min-height: 20px; }
     .status.ok { color: var(--green); }
-    .status.err { color: #ff9f0a; }
+    .status.err { color: var(--warn); }
 
     .notice {
       display: flex; gap: 10px; align-items: flex-start;
       font-size: 14px; color: var(--text-2);
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; padding: 12px 14px; margin-top: 16px;
+      border-radius: var(--radius-sm); padding: 12px 14px; margin-top: 16px;
     }
     .notice-icon { flex-shrink: 0; }
 
     .hidden { display: none !important; }
     .center { text-align: center; padding: 60px 0; }
 
-    footer { border-top: 1px solid var(--border); padding: 40px; text-align: center; font-size: 13px; color: var(--text-2); }
-    footer a { color: var(--text-2); }
-    footer a:hover { color: var(--text); }
-
     @media (max-width: 768px) {
-      nav { padding: 0 20px; }
       main { padding-top: 90px; }
     }
   </style>
 </head>
 <body>
 
-  <nav>
-    <a class="nav-logo" href="/">SuperPaste</a>
+  <nav class="site-nav" aria-label="Primary">
+    <a class="nav-logo" href="/"><span class="key" aria-hidden="true">⌥V</span>SuperPaste</a>
     <a class="nav-back" href="/">← superpaste.ai</a>
   </nav>
 
@@ -223,7 +171,7 @@
     </div>
   </main>
 
-  <footer>
+  <footer class="site-footer site-footer-simple">
     © 2026 SuperPaste &nbsp;·&nbsp; <a href="/privacy">Privacy</a> &nbsp;·&nbsp; <a href="/terms">Terms</a>
   </footer>
 
@@ -240,7 +188,7 @@
     var el = function (id) { return document.getElementById(id); };
     var setText = function (node, value) { node.textContent = value == null ? '' : String(value); };
 
-    var state = { token: null, campaign: null, platforms: [] };
+    var state = { token: null, campaign: null, platforms: [], link: null, generation: 0 };
 
     // --- Rendering ---------------------------------------------------------
     // Every value below came from an untrusted link, so text is set via
@@ -295,7 +243,7 @@
 
       host.appendChild(field('The message', campaign.intent));
       if (campaign.requiredFacts && campaign.requiredFacts.length) {
-        host.appendChild(listField('Facts every post keeps', campaign.requiredFacts));
+        host.appendChild(listField('Facts included verbatim', campaign.requiredFacts));
       }
       if (campaign.requiredUrl) {
         host.appendChild(field('Link included every time', campaign.requiredUrl));
@@ -305,7 +253,7 @@
         host.appendChild(field('Hashtags', campaign.hashtags.map(function (t) { return '#' + t; }).join(' ')));
       }
       if (campaign.prohibitedClaims && campaign.prohibitedClaims.length) {
-        host.appendChild(listField('Never claimed', campaign.prohibitedClaims));
+        host.appendChild(listField('Blocked phrases (normalized matching)', campaign.prohibitedClaims));
       }
       if (campaign.expiresAt) {
         var when = new Date(campaign.expiresAt);
@@ -358,7 +306,8 @@
 
     el('copy').addEventListener('click', function () {
       // The current URL *is* the campaign link, fragment included.
-      copyToClipboard(location.href).then(function () {
+      if (!state.link) return;
+      copyToClipboard(state.link).then(function () {
         var node = el('status');
         setText(node, 'Copied. Now click into a post box and press ⌥V.');
         node.className = 'status ok';
@@ -382,7 +331,15 @@
       }
     }
 
+    function loadCampaign() {
+    var generation = ++state.generation;
+    state.link = null;
+    el('copy').disabled = true;
+    el('flow').classList.add('hidden');
+    el('fatal').classList.add('hidden');
+    el('loading').classList.remove('hidden');
     state.token = readToken();
+    var token = state.token;
     if (!state.token) {
       fatal(
         'This link is missing its campaign',
@@ -400,6 +357,7 @@
         return { ok: response.ok, data: data };
       });
     }).then(function (result) {
+      if (generation !== state.generation) return;
       if (!result.ok) {
         if (result.data && result.data.error === 'campaign_expired') {
           fatal('This campaign has ended', 'Whoever made this link set it to expire, and that date has passed.');
@@ -409,6 +367,8 @@
         return;
       }
 
+      state.link = location.origin + location.pathname + '#c=' + encodeURIComponent(token);
+      el('copy').disabled = false;
       state.campaign = result.data.campaign;
       state.platforms = result.data.platforms || [];
 
@@ -418,8 +378,12 @@
       el('loading').classList.add('hidden');
       el('flow').classList.remove('hidden');
     }).catch(function () {
+      if (generation !== state.generation) return;
       fatal("Couldn't load this campaign", 'SuperPaste could not be reached. Check your connection and reload.');
     });
+    }
+    window.addEventListener('hashchange', loadCampaign);
+    loadCampaign();
   })();
   </script>
 

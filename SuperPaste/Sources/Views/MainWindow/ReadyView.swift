@@ -4,7 +4,6 @@ import SwiftUI
 struct ReadyView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject private var updateController = UpdateController.shared
-    @AppStorage("launchAtLogin") private var launchAtLogin = false
     @AppStorage("hasTriedOnce") private var hasTriedOnce = false
     @StateObject private var cardState: ReadyCardState
 
@@ -13,13 +12,18 @@ struct ReadyView: View {
         _cardState = StateObject(wrappedValue: ReadyCardState(hasTriedOnce: hasTriedOnce))
     }
 
-    private let tips = [
-        "Works in any app — email, Slack, code editors, forms, documents.",
-        "SuperPaste matches the tone of the active window. Casual for chat, professional for email.",
-        "Stuck on an error? Press \u{2325}V while looking at it for an instant explanation.",
-        "Writing a doc? Place your cursor at the end and press \u{2325}V to continue your thought.",
-        "SuperPaste only captures your active window when you press \u{2325}V.",
-    ]
+    private var tips: [String] {
+        let shortcut = HotkeyPreset.current.shortName
+        return [
+            "Works in any app — email, Slack, code editors, forms, documents.",
+            "SuperPaste matches the tone of the active window. Casual for chat, professional for email.",
+            "Stuck on an error? Press \(shortcut) while looking at it for an instant explanation.",
+            "Writing a doc? Place your cursor at the end and press \(shortcut) to continue your thought.",
+            "SuperPaste only captures your active window when you press \(shortcut).",
+        ]
+    }
+
+    private var launchAtLogin: Bool { appState.launchAtLoginEnabled }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,7 +41,9 @@ struct ReadyView: View {
                 Divider()
             }
 
-            if !cardState.showReturningCard {
+            if !appState.isLicensed && !appState.usingOwnAPIKey && !appState.trialAccount.hasSession {
+                TrialAccountView().padding(24)
+            } else if !cardState.showReturningCard {
                 firstUseSection.padding(24)
             } else {
                 returningUserSection.padding(24)
@@ -51,6 +57,7 @@ struct ReadyView: View {
         }
         .frame(width: 400)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear { appState.refreshLaunchAtLogin() }
 
     }
 
@@ -70,6 +77,8 @@ struct ReadyView: View {
                 } else if let error = appState.lastError {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
                     Text(error).foregroundColor(.secondary).lineLimit(2)
+                } else if !appState.isLicensed && !appState.usingOwnAPIKey && !appState.trialAccount.hasSession {
+                    Text("Sign in to start your trial").foregroundStyle(.secondary)
                 } else {
                     Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
                     Text("Ready to paste").foregroundColor(.green).fontWeight(.medium)
@@ -259,21 +268,29 @@ struct ReadyView: View {
         VStack(spacing: 8) {
             HStack {
                 if cardState.showReturningCard || appState.practiceProgress == .inserted {
-                Toggle("Launch at login", isOn: $launchAtLogin)
+                Toggle("Launch at login", isOn: Binding(
+                    get: { appState.launchAtLoginEnabled },
+                    set: { appState.setLaunchAtLogin($0) }
+                ))
                     .toggleStyle(.checkbox)
-                    .onChange(of: launchAtLogin) { _, newValue in
-                        appState.setLaunchAtLogin(newValue)
-                    }
                 }
                 Spacer()
-                // Same route as the menu bar's Settings item, which is the
-                // one path that reliably opens the window on macOS 14+.
-                SettingsLink {
+                Button {
+                    appState.openSettings()
+                } label: {
                     Image(systemName: "gear")
                     Text("Settings")
                 }
             }
             .font(.subheadline)
+            if let message = appState.launchAtLoginError ?? (appState.launchAtLoginNeedsApproval
+                ? "Approve SuperPaste in System Settings › General › Login Items to finish." : nil) {
+                Text(message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

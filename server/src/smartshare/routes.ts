@@ -1,3 +1,5 @@
+import { sha256Hex } from "../hash.ts";
+import { readJsonBody as readBoundedJson, RequestError } from "../request.ts";
 /**
  * Smart Share Links — HTTP surface.
  *
@@ -10,7 +12,7 @@
  *
  * None of these routes calls a model, so none of them can spend Anthropic
  * budget. Generation happens only through POST /v1/messages in the app, behind
- * the existing device-id + trial/license gate.
+ * the verified-account trial or license gate and its quota reservation.
  *
  * An earlier version exposed an anonymous /generate here so a stranger could
  * generate from a browser. That was an open inference faucet: campaign creation
@@ -77,34 +79,17 @@ function json(body: unknown, status: number, origin: string | null, extra: Recor
 }
 
 /**
- * Read a JSON body with a hard size ceiling.
- *
- * Content-Length is checked first as a cheap rejection, then the decoded text is
- * measured because the header is client-supplied and may be absent or lying.
+ * Read a JSON body with a hard size ceiling. The shared reader rejects an
+ * oversized Content-Length up front and also counts streamed bytes, because the
+ * header is client-supplied and may be absent or wrong.
  */
 async function readJsonBody(request: Request): Promise<unknown> {
-  const declared = Number(request.headers.get("Content-Length") ?? "0");
-  if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) {
-    throw new SmartShareError("payload_too_large", "Request body is too large.");
-  }
-  const text = await request.text();
-  if (text.length > MAX_REQUEST_BYTES) {
-    throw new SmartShareError("payload_too_large", "Request body is too large.");
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new SmartShareError("invalid_campaign", "Request body must be JSON.");
-  }
+  return readBoundedJson(request, MAX_REQUEST_BYTES);
 }
 
 /** Short, non-reversible reference for the analytics seam. Never the campaign id. */
 async function campaignRef(id: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id));
-  return [...new Uint8Array(digest)]
-    .slice(0, 6)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  return (await sha256Hex(id)).slice(0, 12);
 }
 
 export interface SmartShareDeps {
@@ -167,6 +152,7 @@ export async function handleSmartShareRequest(
         origin,
       );
     } catch (err) {
+      if (err instanceof RequestError) return json({ error: "bad_request", message: err.message }, err.status, origin);
       if (err instanceof SmartShareError) {
         return json({ error: err.code, message: err.message, details: err.details }, 400, origin);
       }
@@ -176,10 +162,8 @@ export async function handleSmartShareRequest(
   }
 
   // --- POST /v1/smart-share/resolve ---
-  // Decodes a link so the share page can show the campaign before generating.
-  // Pure CPU work with no model call, so it carries no rate limiter of its own —
-  // putting it behind SHARE_LIMITER would spend the generation budget just to
-  // render a page.
+  // Decodes a link so the share page can show the campaign. Pure CPU work with
+  // no model call, so it has no rate limiter or quota of its own.
   if (route === "resolve") {
     if (request.method !== "POST") {
       return json({ error: "method_not_allowed" }, 405, origin);
@@ -223,6 +207,7 @@ export async function handleSmartShareRequest(
         origin,
       );
     } catch (err) {
+      if (err instanceof RequestError) return json({ error: "bad_request", message: err.message }, err.status, origin);
       if (err instanceof SmartShareError) {
         const status = err.code === "campaign_expired" ? 410 : 400;
         return json({ error: err.code, message: err.message, details: err.details }, status, origin);

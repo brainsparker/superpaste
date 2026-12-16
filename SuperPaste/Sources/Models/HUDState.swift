@@ -62,6 +62,12 @@ final class HUDState: ObservableObject {
     @Published var isVisible: Bool = false
 
     @AppStorage("hudPosition") var position: HUDPosition = .topRight
+
+    /// Bounds of the destination window in global display coordinates, so the
+    /// bubble appears on that window's screen. Nil falls back to the main screen.
+    var anchorWindowFrame: CGRect?
+
+    var isShowingError: Bool { isVisible && stage.isError }
     @AppStorage("playSoundOnReady") var playSoundOnReady: Bool = false
 
     /// Invoked when the user cancels from the HUD (✕ button). Set by AppState.
@@ -78,6 +84,16 @@ final class HUDState: ObservableObject {
     private var previewTask: Task<Void, Never>?
 
     // MARK: - Stage Transitions
+
+    func startCheckingAccount() {
+        cancelTasks()
+        isVisible = true
+        stage = .gathering
+        currentPhrase = "Checking your account…"
+        secondaryPhrase = nil
+        recoveryAction = nil
+        announce("Checking your SuperPaste account")
+    }
 
     func startGathering() {
         cancelTasks()
@@ -123,9 +139,9 @@ final class HUDState: ObservableObject {
         cancelTasks()
         stage = .ready
         currentPhrase = "Pasted"
-        secondaryPhrase = "Right where you left off."
+        secondaryPhrase = "Also saved in the menu bar."
         recoveryAction = nil
-        announce("Response pasted")
+        announce("Pasted. The response is also saved in the menu bar.")
 
         // Play sound if enabled
         if playSoundOnReady {
@@ -148,10 +164,10 @@ final class HUDState: ObservableObject {
         cancelTasks()
         isVisible = true
         stage = .error(message)
-        currentPhrase = "Couldn't paste"
+        currentPhrase = failure.headline
         secondaryPhrase = nil
         recoveryAction = failure.recovery
-        announce("SuperPaste error: \(message)")
+        announce("SuperPaste: \(failure.headline). \(message)")
 
         // Errors stay long enough to actually be read (slow readers, screen
         // magnifier users). A click dismisses them earlier.

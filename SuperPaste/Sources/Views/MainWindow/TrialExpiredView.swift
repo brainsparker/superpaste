@@ -18,6 +18,8 @@ struct TrialExpiredView: View {
 
             Divider()
 
+            TrialAccountView().padding(.horizontal, 24)
+
             licenseSection
                 .padding(24)
         }
@@ -36,7 +38,7 @@ struct TrialExpiredView: View {
             Text("SuperPaste")
                 .font(.title.bold())
 
-            Text("Press Option V. Text appears.")
+            Text("Press \(HotkeyPreset.current.displayName). Text appears.")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
         }

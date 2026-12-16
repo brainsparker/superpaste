@@ -13,12 +13,26 @@ enum MainWindowState: Equatable {
     case ready
 }
 
+/// What SuperPaste found on the clipboard before writing a response, and the
+/// change count it was found at.
+struct ClipboardSnapshot {
+    let items: [NSPasteboardItem]
+    let originChangeCount: Int
+}
+
 /// Central app state that coordinates all services and the processing pipeline
 @MainActor
 final class AppState: ObservableObject {
+    /// One instance shared by the SwiftUI scenes and the app delegate, so
+    /// startup work doesn't depend on any window appearing.
+    static let shared = AppState()
+
     // MARK: - Published State
 
     @Published private(set) var isProcessing = false
+
+    /// Status of the most recent paste attempt, shown in the main window.
+    /// Cleared by the next successful paste and after `lastErrorLifetime`.
     @Published private(set) var lastError: String?
 
     /// Last generated response, kept so the user can recover it (menu bar →
@@ -73,10 +87,23 @@ final class AppState: ObservableObject {
     /// Number of times SuperPaste has been used
     @AppStorage("useCount") private(set) var useCount = 0
 
-    /// Whether SuperPaste should start when the user logs in.
-    /// Off by default — enabling login items silently right after two invasive
-    /// permission grants is exactly the wrong trust move; the user opts in.
-    @AppStorage("launchAtLogin") private var launchAtLogin = false
+    /// Whether SuperPaste starts at login, read from SMAppService rather than
+    /// a stored preference, which drifts whenever the user changes Login
+    /// Items in System Settings. Off by default — enabling login items
+    /// silently right after two invasive permission grants is exactly the
+    /// wrong trust move; the user opts in.
+    @Published private(set) var launchAtLoginEnabled = false
+    /// Registered, but macOS is waiting for the user to approve it in
+    /// System Settings › General › Login Items.
+    @Published private(set) var launchAtLoginNeedsApproval = false
+    @Published private(set) var launchAtLoginError: String?
+    @Published private(set) var apiKeyError: String?
+    /// Bumped whenever a saved API key changes, so views can re-read the
+    /// Keychain once per change instead of on every render.
+    @Published private(set) var credentialRevision = 0
+
+    /// The tab the Settings window shows when opened.
+    @Published var settingsTab: SettingsTab = .about
 
     // MARK: - Services
 
@@ -93,11 +120,18 @@ final class AppState: ObservableObject {
     // MARK: - HUD State
 
     let hudState = HUDState()
+    let trialAccount = TrialAccountService.shared
 
     // MARK: - Private
 
     private var cancellables = Set<AnyCancellable>()
     private var processingTask: Task<Void, Never>?
+    private var clipboardRestoreTask: Task<Void, Never>?
+    private let clipboardRestoration = ClipboardRestoration<ClipboardSnapshot>()
+    private var smartShareTrigger = SmartShareTrigger()
+    private var lastErrorExpiry: Task<Void, Never>?
+    private static let lastErrorLifetime: Duration = .seconds(60)
+    private var didSetup = false
 
     /// Monotonic pipeline token. Every trigger bumps it; a pipeline only
     /// mutates shared state (isProcessing, HUD, paste) while its own token is
@@ -108,6 +142,7 @@ final class AppState: ObservableObject {
     var practiceFieldFocused = false
     private var expectedPracticeReply: String?
     private var practiceGeneration: Int?
+    private var pipelineAccountGeneration: Int?
 
     // MARK: - Initialization
 
@@ -116,6 +151,16 @@ final class AppState: ObservableObject {
         setupHotkeySubscription()
         setupPermissionObserver()
         setupWorkspaceObservers()
+        trialAccount.$isSigningIn.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] signingIn in
+            guard let self, signingIn, self.isProcessing, self.pipelineAccountGeneration != nil else { return }
+            self.cancelProcessing()
+        }.store(in: &cancellables)
+        trialAccount.$revision.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self else { return }
+            if !self.trialAccount.hasSession && self.providerConfig.provider == .superpaste && !self.isLicensed && self.isProcessing { self.cancelProcessing() }
+            self.computeTrialDaysRemaining()
+            self.updateMainWindowState()
+        }.store(in: &cancellables)
         refreshCompetingInstances()
         updateState()
         computeTrialDaysRemaining()
@@ -131,17 +176,35 @@ final class AppState: ObservableObject {
         }
         hudState.onScreenPermission = { [weak self] in self?.openScreenRecordingSettings() }
         hudState.onAccessibilityPermission = { [weak self] in self?.openAccessibilitySettings() }
+        hudState.onOpenSettings = { [weak self] in self?.openSettings(tab: .general) }
+        // Esc cancels a running paste and dismisses an error bubble; only the
+        // cancel swallows it, so the frontmost app still gets every other Esc.
         hotkeyService.escapeInterceptor = { [weak self] in
             self?.isProcessing ?? false
+        }
+        hotkeyService.escapeObserver = { [weak self] in
+            self?.hudState.isShowingError ?? false
         }
     }
 
     // MARK: - Setup
 
+    /// Starts permission polling and the hotkey. Called once at launch by the
+    /// app delegate; safe to call again.
     func setup() {
+        guard !didSetup else { return }
+        didSetup = true
         permissionManager.startPolling()
         updateState()
+        refreshLaunchAtLogin()
         refreshHotkeyRegistrationIfPossible()
+    }
+
+    // MARK: - Settings window
+
+    func openSettings(tab: SettingsTab? = nil) {
+        if let tab { settingsTab = tab }
+        SettingsWindowController.shared.show(appState: self)
     }
 
     private func setupHotkeySubscription() {
@@ -155,33 +218,40 @@ final class AppState: ObservableObject {
         hotkeyService.escapePressed
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in
-                self?.cancelProcessing()
+                guard let self else { return }
+                if self.isProcessing { self.cancelProcessing() } else { self.hudState.dismiss() }
             }
             .store(in: &cancellables)
     }
 
     private func setupPermissionObserver() {
         permissionManager.$screenRecordingEnabled
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in
-                self?.screenRecordingEnabled = enabled
-                self?.updateMainWindowState()
+                guard let self else { return }
+                if self.screenRecordingEnabled != enabled { self.screenRecordingEnabled = enabled }
+                if !enabled, self.isProcessing { self.cancelProcessing() }
+                self.updateMainWindowState()
             }
             .store(in: &cancellables)
 
         permissionManager.$mayNeedRelaunch
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] value in
-                self?.shouldOfferPermissionRelaunch = value
+                guard let self, self.shouldOfferPermissionRelaunch != value else { return }
+                self.shouldOfferPermissionRelaunch = value
             }
             .store(in: &cancellables)
 
         permissionManager.$accessibilityEnabled
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in
                 guard let self else { return }
                 let wasEnabled = self.accessibilityEnabled
-                self.accessibilityEnabled = enabled
+                if wasEnabled != enabled { self.accessibilityEnabled = enabled }
                 if !enabled {
                     self.hotkeyService.unregister()
                     if self.isProcessing { self.cancelProcessing() }
@@ -196,6 +266,7 @@ final class AppState: ObservableObject {
             .store(in: &cancellables)
 
         hotkeyService.$accessibilityPermissionDenied
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] denied in self?.hotkeyUnavailable = denied }
             .store(in: &cancellables)
@@ -219,6 +290,11 @@ final class AppState: ObservableObject {
             .sink { [weak self] _ in self?.cancelProcessing() }
             .store(in: &cancellables)
 
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshLaunchAtLogin() }
+            .store(in: &cancellables)
+
         // Screen Recording only takes effect after a restart, so mid-setup the
         // user quits — via macOS's "Quit & Reopen" prompt or ⌘Q — and then has
         // to hunt for the app. Bring it back so setup picks up where it left off.
@@ -233,23 +309,29 @@ final class AppState: ObservableObject {
     private func refreshCompetingInstances() {
         let apps = NSWorkspace.shared.runningApplications
         let family = ["com.superpaste.app", "com.superpaste.app.dev"]
-        hasCompetingInstance = apps.contains {
+        let competing = apps.contains {
             $0.processIdentifier != getpid() && family.contains($0.bundleIdentifier ?? "")
         }
+        if hasCompetingInstance != competing { hasCompetingInstance = competing }
         if hasCompetingInstance {
             hotkeyService.unregister()
             if isProcessing { cancelProcessing() }
         }
         if let front = NSWorkspace.shared.frontmostApplication,
-           !family.contains(front.bundleIdentifier ?? "") { captureApp = front }
+           !family.contains(front.bundleIdentifier ?? ""), front != captureApp { captureApp = front }
     }
 
     // MARK: - State Management
 
     func updateState() {
-        screenRecordingEnabled = permissionManager.checkPermission()
-        accessibilityEnabled = permissionManager.checkAccessibilityPermission()
-        shouldOfferPermissionRelaunch = permissionManager.mayNeedRelaunch
+        let screen = permissionManager.checkPermission()
+        let accessibility = permissionManager.checkAccessibilityPermission()
+        if screenRecordingEnabled != screen { screenRecordingEnabled = screen }
+        if accessibilityEnabled != accessibility { accessibilityEnabled = accessibility }
+        if shouldOfferPermissionRelaunch != permissionManager.mayNeedRelaunch {
+            shouldOfferPermissionRelaunch = permissionManager.mayNeedRelaunch
+        }
+        permissionManager.adjustPollingInterval()
         refreshHotkeyRegistrationIfPossible()
         updateMainWindowState()
     }
@@ -262,38 +344,29 @@ final class AppState: ObservableObject {
     }
 
     private func updateMainWindowState() {
+        let state: MainWindowState
         if !hasSeenWelcome {
-            mainWindowState = .welcome
+            state = .welcome
         } else if !screenRecordingEnabled {
-            mainWindowState = .permissionRequired
+            state = .permissionRequired
         } else if !accessibilityEnabled {
-            mainWindowState = .accessibilityRequired
-        } else if UserDefaults.standard.bool(forKey: "trialExpiredLocally") && !usingOwnAPIKey {
-            mainWindowState = .trialExpired
+            state = .accessibilityRequired
+        } else if trialAccount.trialExpired && !usingOwnAPIKey && !isLicensed {
+            state = .trialExpired
         } else {
-            mainWindowState = .ready
+            state = .ready
         }
+        if mainWindowState != state { mainWindowState = state }
     }
 
     private func computeTrialDaysRemaining() {
-        isLicensed = LicenseService.shared.hasLocalLicense
-        usingOwnAPIKey = providerConfig.isOwnProviderReady
+        let licensed = LicenseService.shared.hasLocalLicense
+        let ownKey = providerConfig.isOwnProviderReady
+        if isLicensed != licensed { isLicensed = licensed }
+        if usingOwnAPIKey != ownKey { usingOwnAPIKey = ownKey }
 
-        if isLicensed || usingOwnAPIKey {
-            trialDaysRemaining = nil
-            return
-        }
-        let trialStartKey = "trialStartDate"
-        if UserDefaults.standard.object(forKey: trialStartKey) == nil {
-            UserDefaults.standard.set(Date(), forKey: trialStartKey)
-        }
-        guard let start = UserDefaults.standard.object(forKey: trialStartKey) as? Date else {
-            trialDaysRemaining = 7
-            return
-        }
-        let elapsed = Date().timeIntervalSince(start)
-        let remaining = max(0, 7 - Int(elapsed / 86400))
-        trialDaysRemaining = remaining
+        let days = licensed || ownKey ? nil : trialAccount.daysRemaining
+        if trialDaysRemaining != days { trialDaysRemaining = days }
     }
 
     func dismissWelcome() {
@@ -317,6 +390,7 @@ final class AppState: ObservableObject {
 
     private func handleHotkeyTrigger() {
         guard !isPaused else { return }
+        hudState.anchorWindowFrame = nil
 
         guard screenRecordingEnabled else {
             hudState.showError(.init(code: .screenPermission, message: "Screen Recording permission required.", recovery: .screenPermission))
@@ -329,6 +403,15 @@ final class AppState: ObservableObject {
         }
 
         computeTrialDaysRemaining()
+        if providerConfig.provider != .superpaste && !providerConfig.isOwnProviderReady {
+            hudState.showError(.provider(.providerNotConfigured))
+            return
+        }
+
+        if providerConfig.provider == .superpaste && !isLicensed && !trialAccount.hasSession {
+            hudState.showError(.provider(.trialSignInRequired))
+            return
+        }
 
         guard mainWindowState != .trialExpired else {
             hudState.showError(.provider(.trialExpired))
@@ -340,9 +423,23 @@ final class AppState: ObservableObject {
             return
         }
 
+        clipboardRestoreTask?.cancel()
+        guard settlePendingClipboardRestoration() else {
+            hudState.showError(.init(code: .pasteUnavailable, message: "Couldn't restore your clipboard. Try again.", recovery: .retry))
+            return
+        }
+        let destination: PasteDestination
+        switch PasteDestination.resolve() {
+        case .success(let resolved):
+            destination = resolved
+        case .failure(let failure):
+            hudState.showError(.destination(failure))
+            return
+        }
+        hudState.anchorWindowFrame = destination.windowFrame
         let generation = pipelineToken.advance()
+        pipelineAccountGeneration = providerConfig.provider == .superpaste && !isLicensed ? trialAccount.generation : nil
         isProcessing = true
-        let destination = PasteDestination.current()
         let clipboardCount = clipboardService.changeCount
         let isPractice = practiceFieldFocused && NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
         if isPractice {
@@ -359,6 +456,7 @@ final class AppState: ObservableObject {
     func cancelProcessing() {
         _ = pipelineToken.advance()
         expectedPracticeReply = nil
+        if practiceGeneration != nil, practiceProgress != .inserted { practiceProgress = .idle }
         practiceGeneration = nil
         processingTask?.cancel()
         processingTask = nil
@@ -369,31 +467,50 @@ final class AppState: ObservableObject {
     /// Show the status bubble without taking a screenshot or making an AI request.
     func previewHUD() {
         guard !isProcessing else { return }
+        hudState.anchorWindowFrame = nil
         hudState.preview()
     }
 
     // MARK: - Processing Pipeline
 
-    private func processPipeline(generation: Int, destination: PasteDestination?, clipboardCount: Int, isPractice: Bool) async {
+    private func processPipeline(generation: Int, destination: PasteDestination, clipboardCount: Int, isPractice: Bool) async {
+        guard isCurrent(generation) else { return }
         isProcessing = true
-        lastError = nil
+        setLastError(nil)
+        if providerConfig.provider == .superpaste && !isLicensed {
+            hudState.startCheckingAccount()
+            do { _ = try await trialAccount.authorizationHeader() }
+            catch {
+                guard isCurrent(generation) else { return }
+                if !(error is CancellationError) {
+                    let failure = (error as? LLMService.LLMError) ?? .trialSignInRequired
+                    setLastError(failure.errorDescription)
+                    hudState.showError(.provider(failure))
+                }
+                finishPipeline(generation)
+                return
+            }
+            guard isCurrent(generation) else { return }
+        }
 
         // Magic Copy: a Smart Share campaign link on the clipboard means the
         // user wants a post written for wherever they are, not a reading of the
         // window. Checked first because it needs no screenshot at all.
-        if let campaignLink = SmartShareLink.inClipboard(clipboardService) {
-            await processMagicCopy(generation: generation, link: campaignLink)
+        let shareDecision = smartShareTrigger.decide(
+            link: SmartShareLink.inClipboard(clipboardService),
+            changeCount: clipboardCount,
+            usesHostedBackend: providerConfig.provider == .superpaste
+        )
+        if case .magicCopy(let campaignLink) = shareDecision {
+            await processMagicCopy(generation: generation, link: campaignLink, destination: destination, clipboardCount: clipboardCount)
             return
         }
 
         hudState.startGathering()
 
-        try? await Task.sleep(for: .milliseconds(100))
-        guard isCurrent(generation) else { return }
-
         let frontApp = NSWorkspace.shared.frontmostApplication
         if let id = frontApp?.bundleIdentifier, captureExclusions.contains(id) {
-            failPipeline(generation, message: "Capture is disabled for this app. Manage exclusions in Settings.")
+            failPipeline(generation, code: .protectedContext, message: "Capture is disabled for this app. Manage exclusions in the menu bar.")
             return
         }
         switch SensitiveContextGuard.check(
@@ -401,10 +518,10 @@ final class AppState: ObservableObject {
             appName: frontApp?.localizedName
         ) {
         case .secureInputActive:
-            failPipeline(generation, message: "A password field is focused \u{2014} SuperPaste won't capture that.")
+            failPipeline(generation, code: .protectedContext, message: "A password field is focused \u{2014} SuperPaste won't capture that.")
             return
         case .blockedApp(let name):
-            failPipeline(generation, message: "SuperPaste is disabled in \(name) to protect your secrets.")
+            failPipeline(generation, code: .protectedContext, message: "SuperPaste is disabled in \(name) to protect your secrets.")
             return
         case .allowed:
             break
@@ -413,7 +530,7 @@ final class AppState: ObservableObject {
         let allowOwnWindow = isPractice
         let context: ScreenCaptureService.CapturedContext
         do {
-            context = try await screenCaptureService.capture(allowOwnWindow: allowOwnWindow)
+            context = try await screenCaptureService.capture(destination: destination, allowOwnWindow: allowOwnWindow)
         } catch let error as ScreenCaptureService.CaptureError {
             failPipeline(generation, message: Self.message(for: error))
             return
@@ -423,6 +540,11 @@ final class AppState: ObservableObject {
         }
 
         guard isCurrent(generation) else { return }
+        guard destination.isStillFocused(), context.frontmostPID == destination.pid,
+              permissionManager.checkPermission(), captureAllowed(context.bundleIdentifier, context.appName) else {
+            failPipeline(generation, code: .destinationChanged, message: "Focus moved to another field or window while reading. Try again.")
+            return
+        }
         if isPractice { practiceProgress = .captured }
         hudState.startThinking()
 
@@ -433,57 +555,22 @@ final class AppState: ObservableObject {
             lastResponse = response
 
             if isPractice { practiceProgress = .generated }
-            let previousClipboard = clipboardService.snapshotItems()
-            var expectedChangeCount = clipboardCount
-            let outcome = await PasteTransaction.run(
-                isCurrent: { self.isCurrent(generation) },
-                destinationMatches: {
-                    destination?.pid == context.frontmostPID && destination?.isStillFocused() == true
-                        && self.permissionManager.checkAccessibilityPermission()
-                },
-                clipboardMatches: { self.clipboardService.changeCount == expectedChangeCount },
-                prepareClipboard: {
-                    self.clipboardService.write(response)
-                    expectedChangeCount = self.clipboardService.changeCount
-                },
-                restoreClipboard: { self.clipboardService.restore(previousClipboard) },
-                paste: {
-                    if isPractice { self.expectedPracticeReply = response }
-                    return self.simulatePaste()
-                }
-            )
-            guard isCurrent(generation) else { return }
-            switch outcome {
-            case .pasted:
-                useCount += 1
-                if !isPractice { UserDefaults.standard.set(true, forKey: "hasTriedOnce") }
-                hudState.showReady()
-                restoreClipboardLater(previousClipboard, ifChangeCountStillEquals: expectedChangeCount)
-            case .destinationChanged:
-                hudState.showError(.destinationChanged)
-            case .clipboardChanged:
-                hudState.showError(.init(code: .clipboardChanged, message: "Your clipboard changed. Your reply is ready to copy when you need it.", recovery: .copyResponse))
-            case .pasteUnavailable:
-                hudState.showError(.init(code: .pasteUnavailable, message: "Couldn't send the paste keystroke. Your reply is ready to copy.", recovery: .copyResponse))
-            case .cancelled:
-                break
-            }
-            if outcome != .pasted { expectedPracticeReply = nil }
+            await pasteResponse(response, generation: generation, destination: destination,
+                                clipboardCount: clipboardCount, isPractice: isPractice)
 
         } catch LLMService.LLMError.trialExpired {
             guard isCurrent(generation) else { return }
-            UserDefaults.standard.set(true, forKey: "trialExpiredLocally")
             updateMainWindowState()
             hudState.showError(.provider(.trialExpired))
 
         } catch let error as LLMService.LLMError {
             guard isCurrent(generation) else { return }
-            lastError = error.errorDescription
+            setLastError(error.errorDescription)
             hudState.showError(.provider(error))
 
         } catch {
             guard isCurrent(generation) else { return }
-            lastError = error.localizedDescription
+            setLastError(error.localizedDescription)
             hudState.showError(.init(code: .unknown, message: "Couldn’t complete the request. Try again.", recovery: .retry))
         }
 
@@ -498,7 +585,12 @@ final class AppState: ObservableObject {
     /// app supplies the destination, so there is nothing to read off the screen.
     /// That makes it faster than a normal paste and means nothing about the
     /// user's screen leaves the machine.
-    private func processMagicCopy(generation: Int, link: String) async {
+    private func processMagicCopy(generation: Int, link: String, destination: PasteDestination, clipboardCount: Int) async {
+        guard isCurrent(generation) else { return }
+        guard destination.isStillFocused() else {
+            failPipeline(generation, code: .destinationChanged, message: "Focus moved to another field or window. Try again.")
+            return
+        }
         // Still refuse secure input. Nothing is captured here, but pasting into
         // a focused password field would be its own kind of wrong.
         let frontApp = NSWorkspace.shared.frontmostApplication
@@ -506,11 +598,11 @@ final class AppState: ObservableObject {
             bundleIdentifier: frontApp?.bundleIdentifier,
             appName: frontApp?.localizedName
         ) {
-            failPipeline(generation, message: "A password field is focused \u{2014} SuperPaste won't paste there.")
+            failPipeline(generation, code: .protectedContext, message: "A password field is focused \u{2014} SuperPaste won't paste there.")
             return
         }
 
-        let target = screenCaptureService.frontmostWindowTarget()
+        let target = screenCaptureService.frontmostWindowTarget(destination: destination)
         hudState.startWritingShare()
 
         do {
@@ -519,53 +611,26 @@ final class AppState: ObservableObject {
 
             lastResponse = response
 
-            // If the user switched apps mid-request, a synthetic ⌘V would land
-            // the post in whatever is focused now. Copy instead of pasting.
-            let currentPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            if let capturedPID = target.frontmostPID, currentPID != capturedPID {
-                clipboardService.write(response)
-                useCount += 1
-                hudState.showError(.init(code: .destinationChanged, message: "Focus changed \u{2014} post copied. Press \u{2318}V to paste it.", recovery: nil))
-                finishPipeline(generation)
-                return
-            }
-
-            let previousClipboard = clipboardService.snapshotItems()
-            clipboardService.write(response)
-            let ourChangeCount = clipboardService.changeCount
-
-            try? await Task.sleep(for: .milliseconds(50))
-            guard isCurrent(generation) else {
-                if clipboardService.changeCount == ourChangeCount {
-                    clipboardService.restore(previousClipboard)
-                }
-                return
-            }
-            simulatePaste()
-
-            useCount += 1
-            hudState.showReady()
-
-            // Restoring hands the campaign link back to the clipboard, which is
-            // exactly what makes the next press work: the user can move to
-            // another app, press the hotkey again, and get a different post for
-            // that platform without re-copying anything.
-            restoreClipboardLater(previousClipboard, ifChangeCountStillEquals: ourChangeCount)
+            let outcome = await pasteResponse(response, generation: generation, destination: destination,
+                                              clipboardCount: clipboardCount, isPractice: false)
+            // The link has done its job. Restoring the clipboard puts it back
+            // under a new change count, which SmartShareTrigger carries over
+            // so the next press is a normal paste.
+            if outcome == .pasted { smartShareTrigger.consume(changeCount: clipboardCount) }
 
         } catch LLMService.LLMError.trialExpired {
             guard isCurrent(generation) else { return }
-            UserDefaults.standard.set(true, forKey: "trialExpiredLocally")
             updateMainWindowState()
             hudState.showError(.provider(LLMService.LLMError.trialExpired))
 
         } catch let error as LLMService.LLMError {
             guard isCurrent(generation) else { return }
-            lastError = error.errorDescription
+            setLastError(error.errorDescription)
             hudState.showError(.provider(error))
 
         } catch {
             guard isCurrent(generation) else { return }
-            lastError = error.localizedDescription
+            setLastError(error.localizedDescription)
             hudState.showError(.init(code: .unknown, message: "Couldn\u{2019}t complete the request. Try again.", recovery: .retry))
         }
 
@@ -575,26 +640,120 @@ final class AppState: ObservableObject {
     /// True while this pipeline run is still the active one.
     private func isCurrent(_ generation: Int) -> Bool {
         pipelineToken.accepts(generation) && !Task.isCancelled
+            && (pipelineAccountGeneration == nil || pipelineAccountGeneration == trialAccount.generation)
     }
 
-    private func failPipeline(_ generation: Int, message: String) {
+    private func failPipeline(_ generation: Int, code: PasteFailure.Code = .capture, message: String) {
         guard isCurrent(generation) else { return }
-        lastError = message
-        hudState.showError(.init(code: .capture, message: message, recovery: nil))
+        setLastError(message)
+        hudState.showError(.init(code: code, message: message, recovery: nil))
         finishPipeline(generation)
     }
 
     private func finishPipeline(_ generation: Int) {
         guard pipelineToken.accepts(generation) else { return }
         isProcessing = false
+        // Every exit that didn't get as far as a pasted reply leaves the
+        // practice card saying so, instead of frozen on its last step.
+        if practiceGeneration == generation, practiceProgress != .generated, practiceProgress != .inserted {
+            practiceProgress = .failed
+        }
     }
 
-    private func restoreClipboardLater(_ previous: [NSPasteboardItem], ifChangeCountStillEquals changeCount: Int) {
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1500))
-            guard let self else { return }
-            if self.clipboardService.changeCount == changeCount {
-                self.clipboardService.restore(previous)
+    private func setLastError(_ message: String?) {
+        lastErrorExpiry?.cancel()
+        lastErrorExpiry = nil
+        if lastError != message { lastError = message }
+        guard message != nil else { return }
+        lastErrorExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: Self.lastErrorLifetime) } catch { return }
+            self?.lastError = nil
+        }
+    }
+
+    /// Restores a clipboard snapshot and records where it landed, so a Smart
+    /// Share link that was already used isn't re-armed by the restoration.
+    private func restoreClipboard(_ snapshot: ClipboardSnapshot) -> Bool {
+        guard clipboardService.restore(snapshot.items) else { return false }
+        if let restored = clipboardService.ownedChangeCount {
+            smartShareTrigger.clipboardRestored(original: snapshot.originChangeCount, restored: restored)
+        }
+        return true
+    }
+
+    private func settlePendingClipboardRestoration() -> Bool {
+        clipboardRestoration.settle(changeCount: clipboardService.changeCount, restore: restoreClipboard,
+                                    currentOwnedCount: { self.clipboardService.ownedChangeCount })
+    }
+
+    private func captureAllowed(_ bundleID: String?, _ name: String?) -> Bool {
+        if let bundleID, captureExclusions.contains(bundleID) { return false }
+        if case .allowed = SensitiveContextGuard.check(bundleIdentifier: bundleID, appName: name) { return true }
+        return false
+    }
+
+    @discardableResult
+    private func pasteResponse(_ response: String, generation: Int, destination: PasteDestination,
+                               clipboardCount: Int, isPractice: Bool) async -> PasteTransaction.Outcome {
+        guard isCurrent(generation) else { return .cancelled }
+        let previous = ClipboardSnapshot(items: clipboardService.snapshotItems(), originChangeCount: clipboardCount)
+        var expectedCount = clipboardCount
+        let outcome = await PasteTransaction.run(
+            isCurrent: { self.isCurrent(generation) },
+            destinationMatches: {
+                destination.isStillFocused() && self.permissionManager.checkAccessibilityPermission()
+                    && self.captureAllowed(NSRunningApplication(processIdentifier: destination.pid)?.bundleIdentifier, nil)
+            },
+            clipboardMatches: { self.clipboardService.changeCount == expectedCount },
+            prepareClipboard: {
+                let written = self.clipboardService.write(response)
+                expectedCount = self.clipboardService.ownedChangeCount ?? -1
+                if expectedCount != -1 {
+                    self.clipboardRestoration.remember(previous, changeCount: expectedCount)
+                    self.scheduleClipboardRestoration()
+                }
+                return written
+            },
+            restoreClipboard: {
+                if !self.settlePendingClipboardRestoration() {
+                    self.setLastError("Couldn't restore your clipboard.")
+                }
+            },
+            paste: {
+                if isPractice { self.expectedPracticeReply = response }
+                return self.simulatePaste()
+            }
+        )
+        guard isCurrent(generation) else { return .cancelled }
+        switch outcome {
+        case .pasted:
+            setLastError(nil)
+            useCount += 1
+            if !isPractice { UserDefaults.standard.set(true, forKey: "hasTriedOnce") }
+            hudState.showReady()
+            scheduleClipboardRestoration()
+        case .destinationChanged:
+            hudState.showError(.destinationChanged)
+        case .clipboardChanged:
+            hudState.showError(.init(code: .clipboardChanged, message: "Your clipboard changed. Your response is ready to copy.", recovery: .copyResponse))
+        case .clipboardUnavailable, .pasteUnavailable:
+            hudState.showError(.init(code: .pasteUnavailable, message: "Couldn't prepare the paste. Your response is ready to copy.", recovery: .copyResponse))
+        case .cancelled: break
+        }
+        if outcome != .pasted {
+            expectedPracticeReply = nil
+            if isPractice { practiceProgress = outcome == .cancelled ? .idle : .failed }
+        }
+        return outcome
+    }
+
+    private func scheduleClipboardRestoration() {
+        clipboardRestoreTask?.cancel()
+        clipboardRestoreTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            if !self.settlePendingClipboardRestoration() {
+                self.setLastError("Couldn't restore your clipboard.")
             }
         }
     }
@@ -660,7 +819,6 @@ final class AppState: ObservableObject {
         Task {
             do {
                 try await LicenseService.shared.activate(trimmed)
-                UserDefaults.standard.removeObject(forKey: "trialExpiredLocally")
                 licenseActivationState = .success
                 computeTrialDaysRemaining()
                 updateMainWindowState()
@@ -684,6 +842,7 @@ final class AppState: ObservableObject {
     // MARK: - Provider configuration
 
     func setProviderConfig(_ config: LLMProviderConfig) {
+        if isProcessing { cancelProcessing() }
         providerConfig = config
         LLMService.saveConfig(config)
         computeTrialDaysRemaining()
@@ -693,15 +852,19 @@ final class AppState: ObservableObject {
     func setAPIKey(_ key: String, for provider: LLMProviderID) {
         do {
             try UserCredentialStore.set(apiKey: key, for: provider)
+            apiKeyError = nil
+            credentialRevision += 1
             computeTrialDaysRemaining()
             updateMainWindowState()
         } catch {
-            lastError = "Couldn't save the API key."
+            apiKeyError = "Couldn't save the API key to the Keychain. Try again."
         }
     }
 
     func clearAPIKey(for provider: LLMProviderID) {
         UserCredentialStore.clear(for: provider)
+        apiKeyError = nil
+        credentialRevision += 1
         computeTrialDaysRemaining()
         updateMainWindowState()
     }
@@ -726,11 +889,18 @@ final class AppState: ObservableObject {
         // willTerminate schedules the reopen while setup is pending; schedule
         // it here too so the button works even after that state clears.
         guard AppRelauncher.reopenAfterExit() else {
-            lastError = "Couldn't relaunch SuperPaste."
+            hudState.showError(.init(code: .unknown, message: "Couldn't relaunch SuperPaste. Quit it, then open it again from Applications.", recovery: nil))
             return
         }
         shouldOfferPermissionRelaunch = false
         NSApp.terminate(nil)
+    }
+
+    func refreshLaunchAtLogin() {
+        let status = SMAppService.mainApp.status
+        let enabled = status == .enabled || status == .requiresApproval
+        if launchAtLoginEnabled != enabled { launchAtLoginEnabled = enabled }
+        if launchAtLoginNeedsApproval != (status == .requiresApproval) { launchAtLoginNeedsApproval = status == .requiresApproval }
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -740,15 +910,15 @@ final class AppState: ObservableObject {
                 if service.status != .enabled {
                     try service.register()
                 }
-            } else if service.status == .enabled {
+            } else if service.status == .enabled || service.status == .requiresApproval {
                 try service.unregister()
             }
-            launchAtLogin = enabled
+            launchAtLoginError = nil
         } catch {
-            launchAtLogin = service.status == .enabled
-            lastError = enabled
-                ? "Couldn't enable launch at login."
-                : "Couldn't disable launch at login."
+            launchAtLoginError = enabled
+                ? "Couldn't turn on launch at login. Add SuperPaste in System Settings › General › Login Items."
+                : "Couldn't turn off launch at login. Remove SuperPaste in System Settings › General › Login Items."
         }
+        refreshLaunchAtLogin()
     }
 }
