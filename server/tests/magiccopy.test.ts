@@ -352,6 +352,34 @@ test("an upstream failure does not leak the upstream body", async () => {
   assert.equal(text.includes("upstream detail"), false);
 });
 
+test("an upstream failure or unfinished post is not charged", async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  const link = await createShareLink(DRAFT);
+  const quota = quotaNamespace();
+  const environment = env({ QUOTA_LEDGER: quota.namespace });
+
+  stubAnthropic("", { status: 500 });
+  assert.equal((await callWorker({ share_link: link, bundle_id: "com.google.Chrome" }, environment)).status, 502);
+  assert.equal(quota.store.get(`usage:${day}:${PRINCIPAL}`), 0);
+
+  globalThis.fetch = (async (url: string | URL | Request) => identityResponse(url) ?? new Response(
+    JSON.stringify({ content: [{ type: "text", text: "A half-written post" }], stop_reason: "max_tokens" }),
+  )) as typeof globalThis.fetch;
+  const unfinished = await callWorker({ share_link: link, bundle_id: "com.google.Chrome" }, environment);
+  assert.equal(unfinished.status, 502);
+  assert.equal((await unfinished.text()).includes("half-written"), false);
+  assert.equal(quota.store.get(`usage:${day}:${PRINCIPAL}`), 0);
+  assert.equal(quota.store.get(`global:${day}`), 0);
+});
+
+test("an overloaded upstream is reported as busy for Magic Copy too", async () => {
+  stubAnthropic("", { status: 529 });
+  const link = await createShareLink(DRAFT);
+  const response = await callWorker({ share_link: link, bundle_id: "com.google.Chrome" });
+  assert.equal(response.status, 503);
+  assert.equal(((await response.json()) as { error: string }).error, "upstream_busy");
+});
+
 // --- The normal paste path must be untouched -----------------------------
 
 test("a normal screenshot paste still works and is unaffected", async () => {

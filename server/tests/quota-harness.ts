@@ -10,6 +10,9 @@ export function quotaNamespace(initial: Record<string,number> = {}) {
       if (typeof key === "string") store.set(key,value);
       else for (const [k,v] of Object.entries(key)) store.set(k,v);
     },
+    delete: async (keys:string|string[]) => { for (const k of Array.isArray(keys)?keys:[keys]) store.delete(k); },
+    list: async ({prefix="",limit=Infinity}:{prefix?:string;limit?:number}={}) =>
+      new Map([...store.entries()].filter(([k])=>k.startsWith(prefix)).sort(([a],[b])=>a<b?-1:a>b?1:0).slice(0,limit)),
   };
   const state = { storage: { transaction: <T>(callback:(txn:typeof tx)=>Promise<T>) => {
     const result = tail.then(async () => {

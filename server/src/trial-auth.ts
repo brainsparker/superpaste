@@ -1,4 +1,5 @@
 import { createLocalJWKSet, errors, jwtVerify, type JSONWebKeySet } from "jose";
+import { sha256Hex } from "./hash.ts";
 import { readJsonBody } from "./request.ts";
 
 export interface TrialAuthEnv {
@@ -35,33 +36,91 @@ function settings(env: TrialAuthEnv): { issuer: string; clientId: string } {
     return { issuer, clientId };
   } catch { throw unavailable(); }
 }
+const readBounded = (body: BodyInit | null, deadline: number) =>
+  readJsonBody(new Request("https://identity.internal/json", { method: "POST", body, duplex: "half" } as RequestInit), 64*1024, deadline);
 async function providerJson(url: string, deadline: number): Promise<unknown> {
   if (Date.now() >= deadline) throw unavailable();
   try {
     const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(Math.max(1, Math.min(5000, deadline-Date.now()))) });
     if (!response.ok) throw unavailable();
-    return await readJsonBody(new Request("https://identity.internal/json", { method: "POST", body: response.body, duplex: "half" } as RequestInit), 64*1024, deadline);
+    return await readBounded(response.body, deadline);
   } catch { throw unavailable(); }
+}
+
+// The Cache API shares validated provider documents across isolates in a
+// colo, so a cold isolate does not refetch discovery and JWKS. It is optional:
+// absent (tests, workers.dev) or failing, the in-memory cache and network
+// path behave exactly as before. Only documents that passed validation are
+// stored, with the same TTL as the in-memory cache.
+const sharedCacheKey = (url: string) => "https://superpaste-oidc-cache.internal/v1?url=" + encodeURIComponent(url);
+function sharedCache(): Cache | undefined {
+  try { return typeof caches === "undefined" ? undefined : caches.default; } catch { return undefined; }
+}
+async function sharedGet(url: string, deadline: number): Promise<{ value: unknown; loaded: number } | undefined> {
+  const cache = sharedCache();
+  if (!cache) return undefined;
+  try {
+    const hit = await cache.match(sharedCacheKey(url));
+    if (!hit) return undefined;
+    const loaded = Number(hit.headers.get("X-Loaded-At"));
+    if (!Number.isFinite(loaded) || Date.now()-loaded >= CACHE_MS) return undefined;
+    return { value: await readBounded(hit.body, deadline), loaded };
+  } catch { return undefined; }
+}
+async function sharedPut(url: string, value: unknown, loaded: number): Promise<void> {
+  const cache = sharedCache();
+  if (!cache) return;
+  try {
+    await cache.put(sharedCacheKey(url), new Response(JSON.stringify(value), {
+      headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${CACHE_MS/1000}`, "X-Loaded-At": String(loaded) },
+    }));
+  } catch { /* best effort */ }
+}
+
+function validMetadata(value: unknown, issuer: string): value is Metadata {
+  try {
+    const m = value as Metadata;
+    if (!m || m.issuer !== issuer) return false;
+    if (m.scopes_supported !== undefined && (!Array.isArray(m.scopes_supported) || !m.scopes_supported.every(s => typeof s === "string"))) return false;
+    httpsUrl(m.authorization_endpoint); httpsUrl(m.token_endpoint); httpsUrl(m.jwks_uri);
+    return true;
+  } catch { return false; }
+}
+function validKeys(value: unknown): value is JSONWebKeySet {
+  const k = value as JSONWebKeySet;
+  return !!k && Array.isArray(k.keys) && k.keys.length > 0 && k.keys.length <= 64;
 }
 async function metadata(env: TrialAuthEnv, deadline: number): Promise<Metadata> {
   const config = settings(env);
   const cached = metadataCache.get(config.issuer);
   if (cached && Date.now()-cached.loaded < CACHE_MS) return cached.value;
-  const value = await providerJson(config.issuer.replace(/\/$/, "")+"/.well-known/openid-configuration", deadline) as Metadata;
-  try {
-    if (!value || value.issuer !== config.issuer) throw unavailable();
-    if (value.scopes_supported !== undefined && (!Array.isArray(value.scopes_supported) || !value.scopes_supported.every(s => typeof s === "string"))) throw unavailable();
-    httpsUrl(value.authorization_endpoint); httpsUrl(value.token_endpoint); httpsUrl(value.jwks_uri);
-    metadataCache.set(config.issuer, { value, loaded: Date.now() });
-    return value;
-  } catch { throw unavailable(); }
+  const url = config.issuer.replace(/\/$/, "")+"/.well-known/openid-configuration";
+  const shared = await sharedGet(url, deadline);
+  if (shared && validMetadata(shared.value, config.issuer)) {
+    metadataCache.set(config.issuer, { value: shared.value, loaded: shared.loaded });
+    return shared.value;
+  }
+  const value = await providerJson(url, deadline);
+  if (!validMetadata(value, config.issuer)) throw unavailable();
+  const loaded = Date.now();
+  metadataCache.set(config.issuer, { value, loaded });
+  await sharedPut(url, value, loaded);
+  return value;
 }
 async function keys(url: string, deadline: number, refresh = false): Promise<JSONWebKeySet> {
+  const fresh = (loaded: number) => Date.now()-loaded < CACHE_MS && (!refresh || Date.now()-loaded < 30_000);
   const cached = keysCache.get(url);
-  if (cached && Date.now()-cached.loaded < CACHE_MS && (!refresh || Date.now()-cached.loaded < 30_000)) return cached.value;
-  const value = await providerJson(url, deadline) as JSONWebKeySet;
-  if (!value || !Array.isArray(value.keys) || !value.keys.length || value.keys.length > 64) throw unavailable();
-  keysCache.set(url, { value, loaded: Date.now() });
+  if (cached && fresh(cached.loaded)) return cached.value;
+  const shared = await sharedGet(url, deadline);
+  if (shared && fresh(shared.loaded) && validKeys(shared.value)) {
+    keysCache.set(url, { value: shared.value, loaded: shared.loaded });
+    return shared.value;
+  }
+  const value = await providerJson(url, deadline);
+  if (!validKeys(value)) throw unavailable();
+  const loaded = Date.now();
+  keysCache.set(url, { value, loaded });
+  await sharedPut(url, value, loaded);
   return value;
 }
 
@@ -107,9 +166,7 @@ export async function verifiedTrialAccount(request: Request, env: TrialAuthEnv, 
       || !claims.email.includes("@") || /\s/.test(claims.email)) {
       throw new TrialAuthError(403, "trial_email_unverified", "Verify your email with the sign-in provider, then sign in again.");
     }
-    const identity = new TextEncoder().encode(`verified-account-v1\0${config.issuer}\0${claims.sub}`);
-    const digest = await crypto.subtle.digest("SHA-256", identity);
-    const principal = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+    const principal = await sha256Hex(`verified-account-v1\0${config.issuer}\0${claims.sub}`);
     return { principal, email: claims.email, tokenExpiresAt: claims.exp*1000 };
   } catch (error) {
     if (error instanceof TrialAuthError) throw error;

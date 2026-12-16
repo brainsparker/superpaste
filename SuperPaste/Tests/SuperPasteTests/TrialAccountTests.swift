@@ -17,6 +17,9 @@ struct TrialAccountTests {
         var tokenExpires = Date().addingTimeInterval(3600)
         var gate: CheckedContinuation<Void, Never>?
         var blockTokens = false
+        var tokenStatus = 200
+        var tokenError: [String: Any]?
+        var tokenTransportError: URLError?
         var nonce: String?
         func store() -> TrialAccountService.Store {
             .init(read: { self.stored }, write: { value in
@@ -33,7 +36,9 @@ struct TrialAccountTests {
                 if path.hasSuffix("/config") { body = try JSONEncoder().encode(TrialAccountTests.config) }
                 else if path == "/token" {
                     if self.blockTokens { await withCheckedContinuation { self.gate = $0 } }
-                    body = try JSONSerialization.data(withJSONObject: ["id_token":self.token,"refresh_token":"refresh-secret"])
+                    if let error = self.tokenTransportError { throw error }
+                    status = self.tokenStatus
+                    body = try JSONSerialization.data(withJSONObject: self.tokenError ?? ["id_token":self.token,"refresh_token":"refresh-secret"])
                 } else {
                     status = self.verificationStatus
                     body = try JSONSerialization.data(withJSONObject: ["verified":true,"email":"person@example.test",
@@ -157,6 +162,38 @@ struct TrialAccountTests {
         _ = try? await refreshing.value
         #expect(h.stored == nil); #expect(!service.hasSession)
         #expect(h.requests.filter({$0.url?.path.hasSuffix("/verify") == true}).count == 1)
+    }
+    @Test func cancellingReSignInKeepsTheExistingAccount() async throws {
+        let h = Harness(); let service = h.service()
+        await service.signIn()
+        #expect(service.hasSession)
+        h.blockTokens = true; h.token = "replacement-token"
+        let signingIn = Task { await service.signIn() }
+        while h.gate == nil { await Task.yield() }
+        service.cancelSignIn(); h.gate?.resume(); h.gate = nil
+        await signingIn.value
+        #expect(service.hasSession); #expect(!service.isSigningIn)
+        #expect(service.email == "person@example.test")
+        #expect(h.stored?.contains("refresh-secret") == true)
+        #expect(try await service.authorizationHeader() == "Bearer signed-id-token")
+        #expect(h.requests.filter({$0.url?.path.hasSuffix("/verify") == true}).count == 1)
+    }
+    @Test func refreshFailuresOnlyAskForSignInWhenTheSessionIsGone() async {
+        func refreshError(_ configure: (Harness) -> Void) async -> LLMService.LLMError? {
+            let h = Harness(); h.tokenExpires = Date().addingTimeInterval(30)
+            let service = h.service(); await service.signIn()
+            configure(h)
+            do { _ = try await service.authorizationHeader(); return nil }
+            catch { return error as? LLMService.LLMError }
+        }
+        let offline = await refreshError { $0.tokenTransportError = URLError(.notConnectedToInternet) }
+        guard case .networkError = offline else { Issue.record("offline: \(String(describing: offline))"); return }
+        let outage = await refreshError { $0.tokenStatus = 503; $0.tokenError = ["error":"temporarily_unavailable"] }
+        guard case .serverError(503) = outage else { Issue.record("outage: \(String(describing: outage))"); return }
+        let revoked = await refreshError { $0.tokenStatus = 400; $0.tokenError = ["error":"invalid_grant"] }
+        guard case .trialSignInRequired = revoked else { Issue.record("revoked: \(String(describing: revoked))"); return }
+        let unauthorized = await refreshError { $0.tokenStatus = 401; $0.tokenError = ["error":"invalid_client"] }
+        guard case .trialSignInRequired = unauthorized else { Issue.record("401: \(String(describing: unauthorized))"); return }
     }
     @Test func configurationRejectsInsecureEndpointsAndWrongAppCallback() throws {
         try Self.config.validate(expectedRedirect:"com.superpaste.app:/oauth/callback")

@@ -131,3 +131,118 @@ test("a hung license store cannot outlive the whole request budget",async()=>{
     expect((await pending).status).toBe(504);
   } finally { vi.useRealTimers(); }
 });
+
+// --- Refunds, upstream error mapping, and limits ---------------------------
+const body=async(r:Response)=>(await r.json()) as {error?:string;message?:string;content?:unknown};
+const RES_ID=/^[0-9a-f-]{36}$/;
+const anthropicError=(status:number)=>withIdentity(async()=>new Response(JSON.stringify({type:"error",error:{type:"overloaded_error",message:"echo of user screenshot text"}}),{status}));
+test("a definite upstream rejection is refunded and never forwarded",async()=>{
+  for(const [status,expected,code] of [[500,502,"upstream_error"],[400,502,"upstream_error"],[429,503,"upstream_busy"],[529,503,"upstream_busy"]] as const){
+    const quota=quotaNamespace();globalThis.fetch=anthropicError(status);
+    const response=await call(environment(quota));
+    expect(response.status).toBe(expected);
+    const text=await response.text();
+    expect(JSON.parse(text)).toMatchObject({error:code,message:expect.any(String)});
+    expect(text).not.toContain("echo of user");
+    expect(quota.store.get(`global:${day}`)).toBe(0);
+    expect(quota.store.get(`usage:${day}:${await accountPrincipal()}`)).toBe(0);
+  }
+});
+test("an empty truncated reply is refunded, a non-empty one stays charged",async()=>{
+  const quota=quotaNamespace();const env=environment(quota);
+  globalThis.fetch=withIdentity(async()=>new Response(JSON.stringify({content:[{type:"thinking",thinking:""}],stop_reason:"max_tokens"})));
+  expect((await call(env)).status).toBe(200);expect(quota.store.get(`global:${day}`)).toBe(0);
+  globalThis.fetch=withIdentity(async()=>new Response(JSON.stringify({content:[{type:"text",text:"partial"}],stop_reason:"max_tokens"})));
+  expect((await call(env)).status).toBe(200);expect(quota.store.get(`global:${day}`)).toBe(1);
+});
+test("an unparseable success body is refunded",async()=>{
+  const quota=quotaNamespace();globalThis.fetch=withIdentity(async()=>new Response("<html>oops</html>"));
+  const response=await call(environment(quota));
+  expect(response.status).toBe(502);expect((await body(response)).error).toBe("upstream_error");
+  expect(quota.store.get(`global:${day}`)).toBe(0);
+});
+test("a body read failure after a success status remains charged",async()=>{
+  const quota=quotaNamespace();
+  globalThis.fetch=withIdentity(async()=>new Response(new ReadableStream({pull(c){c.error(new Error("reset"));}})));
+  expect((await call(environment(quota))).status).toBe(502);expect(quota.store.get(`global:${day}`)).toBe(1);
+});
+test("the paste response strips a wrapping fence and quotes",async()=>{
+  globalThis.fetch=withIdentity(async()=>new Response(JSON.stringify({content:[{type:"text",text:"Here's the reply:\n\"See you Friday.\""}],stop_reason:"end_turn"})));
+  const response=await call(environment());
+  expect((await body(response)).content).toEqual([{type:"text",text:"See you Friday."}]);
+});
+const reserveBody=(principal:string,extra:Record<string,unknown>={})=>({principal,tier:"trial",globalLimit:300,...extra});
+const ledgerCall=(quota:ReturnType<typeof quotaNamespace>,body:unknown)=>quota.ledger.fetch(new Request("https://quota/x",{method:"POST",body:JSON.stringify(body)}));
+test("refunds are idempotent, principal-bound, and never negative",async()=>{
+  const quota=quotaNamespace();const p="a".repeat(64), other="b".repeat(64);
+  const reserved=await (await ledgerCall(quota,reserveBody(p))).json() as {reservation_id:string};
+  expect(reserved.reservation_id).toMatch(RES_ID);
+  await ledgerCall(quota,reserveBody(other));
+  expect(await (await ledgerCall(quota,{principal:other,tier:"trial",operation:"refund",reservation:reserved.reservation_id})).json()).toMatchObject({refunded:false});
+  expect(await (await ledgerCall(quota,{principal:p,tier:"trial",operation:"refund",reservation:reserved.reservation_id})).json()).toMatchObject({refunded:true});
+  expect(await (await ledgerCall(quota,{principal:p,tier:"trial",operation:"refund",reservation:reserved.reservation_id})).json()).toMatchObject({refunded:false});
+  expect(quota.store.get(`global:${day}`)).toBe(1);expect(quota.store.get(`usage:${day}:${p}`)).toBe(0);
+  const again=await (await ledgerCall(quota,reserveBody(p))).json() as {reservation_id:string};
+  quota.store.set(`global:${day}`,0);quota.store.set(`usage:${day}:${p}`,0);
+  await ledgerCall(quota,{principal:p,tier:"trial",operation:"refund",reservation:again.reservation_id});
+  expect(quota.store.get(`global:${day}`)).toBe(0);expect(quota.store.get(`usage:${day}:${p}`)).toBe(0);
+  expect((await ledgerCall(quota,{principal:p,tier:"trial",operation:"refund",reservation:"not-an-id"})).status).toBe(400);
+});
+test("a previous day's reservation cannot be refunded against today",async()=>{
+  const quota=quotaNamespace();const p="c".repeat(64);
+  const realNow=Date.now;const yesterday=realNow()-86400_000;const yDay=new Date(yesterday).toISOString().slice(0,10);
+  Date.now=()=>yesterday;
+  let id:string;
+  try { id=(await (await ledgerCall(quota,reserveBody(p))).json() as {reservation_id:string}).reservation_id; } finally { Date.now=realNow; }
+  await ledgerCall(quota,reserveBody(p));
+  expect(await (await ledgerCall(quota,{principal:p,tier:"trial",operation:"refund",reservation:id})).json()).toMatchObject({refunded:false});
+  expect(quota.store.get(`usage:${day}:${p}`)).toBe(1);expect(quota.store.get(`usage:${yDay}:${p}`)).toBe(1);
+  // Today's reserve pruned yesterday's reservation record.
+  expect([...quota.store.keys()].some(k=>k.startsWith(`reservation:${yDay}:`))).toBe(false);
+});
+test("global pool exhaustion is distinct from the personal daily limit",async()=>{
+  const p=await accountPrincipal();
+  globalThis.fetch=withIdentity(async()=>success());
+  const busy=await call(environment(quotaNamespace({[`global:${day}`]:300})));
+  expect(busy.status).toBe(503);expect(await busy.json()).toMatchObject({error:"service_busy",message:expect.any(String)});
+  const personal=await call(environment(quotaNamespace({[`usage:${day}:${p}`]:15,[`global:${day}`]:300})));
+  expect(personal.status).toBe(429);expect((await body(personal)).error).toBe("rate_limited");
+});
+test("daily limits and trial length come from env vars",async()=>{
+  globalThis.fetch=withIdentity(async()=>success());
+  const env=environment(undefined,{TRIAL_DAILY_LIMIT:"2"});
+  expect((await call(env)).status).toBe(200);expect((await call(env)).status).toBe(200);expect((await call(env)).status).toBe(429);
+  const pool=environment(undefined,{GLOBAL_TRIAL_DAILY_LIMIT:"1"});
+  expect((await call(pool)).status).toBe(200);expect((await call(pool)).status).toBe(503);
+  const licensed=environment(undefined,{OWNER_LICENSE_KEY:"owner",LICENSED_DAILY_LIMIT:"1"});
+  expect((await call(licensed,"d","owner")).status).toBe(200);expect((await call(licensed,"d","owner")).status).toBe(429);
+  const p=await accountPrincipal();
+  const short=environment(quotaNamespace({[`trial:${p}`]:Date.now()-4*86400_000}),{TRIAL_LENGTH_DAYS:"3"});
+  const expired=await call(short);expect(expired.status).toBe(402);expect((await body(expired)).message).toContain("3-day");
+  expect((await call(environment(quotaNamespace({[`trial:${p}`]:Date.now()-4*86400_000})))).status).toBe(200);
+});
+test("unknown routes and wrong methods return JSON errors",async()=>{
+  const env=environment();
+  const missing=await worker.fetch(new Request("https://test.example/nope"),env,{} as ExecutionContext);
+  expect(missing.status).toBe(404);expect(await missing.json()).toEqual({error:"not_found"});
+  for(const path of ["/v1/messages","/v1/validate-license"]){
+    const wrong=await worker.fetch(new Request("https://test.example"+path),env,{} as ExecutionContext);
+    expect(wrong.status).toBe(405);expect(wrong.headers.get("Allow")).toBe("POST");expect(await wrong.json()).toEqual({error:"method_not_allowed"});
+  }
+});
+test("an oversized legacy image is a 413 before any quota or inference",async()=>{
+  const quota=quotaNamespace();let inference=0;globalThis.fetch=withIdentity(async()=>{inference++;return success();});
+  const legacy={model:"x",messages:[{role:"user",content:[{type:"image",source:{type:"base64",media_type:"image/png",data:"A".repeat(5*1024*1024+4)}}]}]};
+  const response=await call(environment(quota),"d",undefined,legacy);
+  expect(response.status).toBe(413);expect((await body(response)).error).toBe("image_too_large");
+  expect(inference).toBe(0);expect(quota.store.size).toBe(0);
+});
+test("JPEG frame headers past the decoded prefix still validate",()=>{
+  const bytes=Uint8Array.from(Buffer.from(JPEG,"base64"));
+  const segment=(n:number)=>{const s=new Uint8Array(n+2);s[0]=0xff;s[1]=0xe1;s[2]=(n>>8)&255;s[3]=n&255;return s;};
+  const padded=Buffer.concat([bytes.subarray(0,2),segment(65000),segment(65000),bytes.subarray(2)]).toString("base64");
+  expect(validImage(padded,"image/jpeg")).toBe(true);
+  const broken=Buffer.concat([bytes.subarray(0,2),segment(65000),bytes.subarray(2,bytes.length-1)]).toString("base64");
+  expect(validImage(broken,"image/jpeg")).toBe(false);
+  expect(validImage(PNG.slice(0,-4)+"=AAA","image/png")).toBe(false);
+});

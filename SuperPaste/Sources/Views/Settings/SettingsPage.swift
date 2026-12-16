@@ -6,7 +6,6 @@ struct SettingsPage: View {
 
     @AppStorage("hudPosition") private var hudPosition: HUDPosition = .topRight
     @AppStorage("playSoundOnReady") private var playSoundOnReady = false
-    @AppStorage("launchAtLogin") private var launchAtLogin = false
     @AppStorage("personalContext") private var personalContext = ""
     @AppStorage("responseTone") private var responseTone: ResponseTone = .matchContext
     @AppStorage("responseLength") private var responseLength: ResponseLength = .balanced
@@ -18,6 +17,9 @@ struct SettingsPage: View {
     @State private var customEndpointInput: String = LLMService.currentConfig().customEndpoint
     @State private var apiKeyInput: String = ""
     @State private var isAdvancedExpanded = false
+    /// Cached Keychain lookup; re-read only when the provider, endpoint, or a
+    /// saved key changes, never on every render.
+    @State private var hasSavedKey = false
 
     var body: some View {
         ScrollView {
@@ -116,7 +118,19 @@ struct SettingsPage: View {
 
             // API key section per provider
             apiKeyField(for: selectedProvider)
-                .disabled(selectedProvider.supportsCustomEndpoint && customEndpointInput != appState.providerConfig.customEndpoint)
+                .disabled(endpointPendingConnect)
+            if endpointPendingConnect && selectedProvider.isBringYourOwnKey {
+                Text("Press Connect to save the server address first. Keys are stored per server.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let message = appState.apiKeyError {
+                Text(message)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding()
         .background(
@@ -126,6 +140,17 @@ struct SettingsPage: View {
         .task(id: discoveryKey) {
             await refreshModels(debounce: true)
         }
+        .task(id: savedKeyLookup) {
+            hasSavedKey = UserCredentialStore.apiKey(for: selectedProvider, endpoint: appState.providerConfig.resolvedEndpoint) != nil
+        }
+    }
+
+    private var endpointPendingConnect: Bool {
+        selectedProvider.supportsCustomEndpoint && customEndpointInput != appState.providerConfig.customEndpoint
+    }
+
+    private var savedKeyLookup: String {
+        "\(selectedProvider.rawValue)|\(appState.providerConfig.resolvedEndpoint ?? "")|\(appState.credentialRevision)"
     }
 
     /// Changes to either value re-run model discovery.
@@ -307,7 +332,7 @@ struct SettingsPage: View {
     @ViewBuilder
     private func apiKeyField(for provider: LLMProviderID) -> some View {
         if provider.isBringYourOwnKey {
-            let hasKey = UserCredentialStore.apiKey(for: provider, endpoint: appState.providerConfig.resolvedEndpoint) != nil
+            let hasKey = hasSavedKey
             VStack(alignment: .leading, spacing: 8) {
                 if hasKey {
                     HStack(spacing: 8) {
@@ -633,14 +658,19 @@ struct SettingsPage: View {
             Text("App Behavior")
                 .font(.headline)
             Toggle("Play sound when ready", isOn: $playSoundOnReady)
-            Toggle("Launch SuperPaste at login", isOn: $launchAtLogin)
-                .onChange(of: launchAtLogin) { _, newValue in
-                    appState.setLaunchAtLogin(newValue)
-                }
-            Text("Keep this on so the hotkey is available after login without opening SuperPaste manually.")
+            Toggle("Launch SuperPaste at login", isOn: Binding(
+                get: { appState.launchAtLoginEnabled },
+                set: { appState.setLaunchAtLogin($0) }
+            ))
+            Text(appState.launchAtLoginError
+                 ?? (appState.launchAtLoginNeedsApproval
+                     ? "Approve SuperPaste in System Settings › General › Login Items to finish."
+                     : "Keep this on so the hotkey is available after login without opening SuperPaste manually."))
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(appState.launchAtLoginError == nil ? .secondary : .red)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .onAppear { appState.refreshLaunchAtLogin() }
     }
 }
 

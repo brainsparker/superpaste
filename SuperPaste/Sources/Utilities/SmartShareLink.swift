@@ -82,3 +82,37 @@ enum SmartShareLink {
         return nil
     }
 }
+
+/// Decides whether a campaign link on the clipboard starts Magic Copy.
+///
+/// A link triggers Magic Copy once per clipboard change. After pasting,
+/// SuperPaste restores the user's clipboard, which puts the same link back
+/// under a new change count; that restoration must not re-arm it, or every
+/// later hotkey press would write another share post. Copying the link again
+/// is a new change and arms it again.
+struct SmartShareTrigger {
+    enum Decision: Equatable {
+        case magicCopy(link: String)
+        case normalPaste
+    }
+
+    private(set) var consumedChangeCount: Int?
+
+    /// Magic Copy needs the hosted backend; other providers ignore the link and
+    /// reply to the window as usual instead of failing.
+    func decide(link: String?, changeCount: Int, usesHostedBackend: Bool) -> Decision {
+        guard let link, usesHostedBackend, changeCount != consumedChangeCount else { return .normalPaste }
+        return .magicCopy(link: link)
+    }
+
+    /// The link seen at `changeCount` produced a pasted post.
+    mutating func consume(changeCount: Int) {
+        consumedChangeCount = changeCount
+    }
+
+    /// SuperPaste put back the clipboard it found at `original`; the restored
+    /// copy is now at `restored`.
+    mutating func clipboardRestored(original: Int, restored: Int) {
+        if consumedChangeCount == original { consumedChangeCount = restored }
+    }
+}

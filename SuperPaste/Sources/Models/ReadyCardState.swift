@@ -6,6 +6,7 @@ enum PracticeProgress: String {
     case captured = "Window captured. Writing a draft…"
     case generated = "Reply generated. Waiting for insertion…"
     case inserted = "Reply inserted. This is a draft. Nothing has been sent."
+    case failed = "That didn't work. Click the reply field and press your shortcut to try again."
 }
 
 @MainActor

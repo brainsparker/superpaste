@@ -1,7 +1,9 @@
 import Foundation
 
+/// Where the cursor sits in the destination field. Only the length is read,
+/// never the field's text.
 struct InsertionContext: Equatable {
-    let value: String
+    let characterCount: Int?
     let selectionLocation: Int
     let selectionLength: Int
 }

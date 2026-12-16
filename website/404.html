@@ -5,25 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Page not found — SuperPaste</title>
   <meta name="robots" content="noindex" />
-  <meta name="theme-color" content="#000000" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Ctext x='32' y='42' font-family='-apple-system,sans-serif' font-size='26' font-weight='700' fill='%230071e3' text-anchor='middle'%3E%E2%8C%A5V%3C/text%3E%3C/svg%3E" />
+  <meta name="theme-color" content="#0d0c0a" />
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/assets/site.css" />
   <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    :root {
-      --bg: #000;
-      --border: rgba(255,255,255,0.08);
-      --text: #f5f5f7;
-      --text-2: rgba(245,245,247,0.6);
-      --blue: #0071e3;
-      --blue-hover: #0077ed;
-      --blue-glow: rgba(0,113,227,0.25);
-    }
+    
 
     body {
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
+      font-family: var(--font);
       font-size: 17px;
       line-height: 1.6;
       -webkit-font-smoothing: antialiased;
@@ -38,17 +29,6 @@
       overflow: hidden;
     }
 
-    body::before {
-      content: '';
-      position: absolute;
-      top: 30%;
-      left: 50%;
-      transform: translate(-50%, -50%);
-      width: 800px;
-      height: 800px;
-      background: radial-gradient(circle, rgba(0,113,227,0.12) 0%, transparent 70%);
-      pointer-events: none;
-    }
 
     .code {
       font-size: 13px;
@@ -58,15 +38,15 @@
       color: var(--blue);
       margin-bottom: 20px;
       padding: 6px 14px;
-      border: 1px solid rgba(0,113,227,0.3);
-      border-radius: 980px;
-      background: rgba(0,113,227,0.08);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface-2);
       position: relative;
     }
 
     h1 {
       font-size: clamp(36px, 7vw, 64px);
-      font-weight: 700;
+      font-weight: 800;
       letter-spacing: -0.04em;
       line-height: 1.05;
       margin-bottom: 16px;
@@ -85,20 +65,20 @@
       display: inline-flex;
       align-items: center;
       padding: 14px 30px;
-      border-radius: 980px;
+      border-radius: var(--radius-sm);
       font-size: 16px;
       font-weight: 500;
       text-decoration: none;
       background: var(--blue);
-      color: #fff;
+      color: var(--accent-ink);
       transition: all 0.15s;
       position: relative;
     }
 
     .btn:hover {
-      background: var(--blue-hover);
+      background: #e2ff70;
       transform: translateY(-1px);
-      box-shadow: 0 4px 20px var(--blue-glow);
+      
     }
   </style>
 </head>

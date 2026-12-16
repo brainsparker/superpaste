@@ -63,6 +63,9 @@ final class HotkeyService: ObservableObject {
     /// swallow the event and emit `escapePressed`. Set by AppState.
     var escapeInterceptor: (() -> Bool)?
 
+    /// Like `escapeInterceptor`, but the event still reaches the frontmost app.
+    var escapeObserver: (() -> Bool)?
+
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
 
@@ -134,14 +137,17 @@ final class HotkeyService: ObservableObject {
                 let flags = event.flags.intersection(service.modifierMask)
                 let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
 
-                // Esc cancels an in-flight paste. Only intercepted while
-                // processing, so Esc behaves normally the rest of the time.
-                if keyCode == service.escapeKeyCode, flags.isEmpty,
-                   service.escapeInterceptor?() == true {
-                    DispatchQueue.main.async {
-                        service.escapePressed.send()
+                // Esc cancels an in-flight paste (swallowed, since the paste
+                // targets the frontmost app). Otherwise it is only observed,
+                // so dismissing a bubble never eats an Esc meant for the app.
+                if keyCode == service.escapeKeyCode, flags.isEmpty {
+                    let swallow = service.escapeInterceptor?() == true
+                    if swallow || service.escapeObserver?() == true {
+                        DispatchQueue.main.async {
+                            service.escapePressed.send()
+                        }
                     }
-                    return nil
+                    if swallow { return nil }
                 }
 
                 guard keyCode == service.vKeyCode, flags == HotkeyPreset.current.flags else {

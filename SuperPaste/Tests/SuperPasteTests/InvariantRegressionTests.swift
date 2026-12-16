@@ -47,10 +47,11 @@ struct InvariantRegressionTests {
         #expect(PasteDestination.matchingWindowID(frame: frame, title: "Document", pid: 42, windows: [candidate(1), candidate(2)]) == nil)
     }
 
-    @Test func insertionContextIncludesValueAndSelection() {
-        let original = InsertionContext(value: "hello", selectionLocation: 5, selectionLength: 0)
-        #expect(original != InsertionContext(value: "new reply", selectionLocation: 5, selectionLength: 0))
-        #expect(original != InsertionContext(value: "hello", selectionLocation: 0, selectionLength: 5))
+    @Test func destinationIdentityIgnoresContentButNotFocus() {
+        typealias Snapshot = PasteDestination.FocusSnapshot<String>
+        let original = Snapshot(pid: 42, window: "w", field: "f", editable: true)
+        #expect(PasteDestination.isSameTarget(original: original, current: Snapshot(pid: 42, window: "w", field: "f", editable: true), equal: ==))
+        #expect(!PasteDestination.isSameTarget(original: original, current: Snapshot(pid: 42, window: "w", field: "other", editable: true), equal: ==))
     }
 
     @Test func permissionRevocationIsPublished() {

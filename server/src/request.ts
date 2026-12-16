@@ -49,59 +49,112 @@ export async function readJsonBody(request: Request, maxBytes: number, deadline 
         reader.releaseLock();
     }
 }
+/**
+ * Lazily decodes only the base64 needed for header checks. Image headers sit at
+ * the front, and JPEG's end marker at the back, so a multi-megabyte capture is
+ * normally validated after decoding a small prefix and its final two quads.
+ */
+class Base64Bytes {
+    readonly length: number;
+    private prefix: Uint8Array = new Uint8Array(0);
+    private prefixChars = 0;
+    private readonly tail: Uint8Array;
+    private readonly tailStart: number;
+    constructor(private readonly data: string) {
+        const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+        this.length = data.length / 4 * 3 - padding;
+        const tailChars = Math.min(8, data.length);
+        this.tail = decode(data.slice(data.length - tailChars));
+        this.tailStart = this.length - this.tail.length;
+    }
+    at(index: number): number | undefined {
+        if (index < 0 || index >= this.length) return undefined;
+        if (index < this.prefix.length) return this.prefix[index];
+        if (index >= this.tailStart) return this.tail[index - this.tailStart];
+        // Geometric growth keeps total decoding linear even when a JPEG has
+        // large metadata segments before its frame header.
+        const needed = Math.ceil((index + 1) / 3) * 4;
+        const chars = Math.min(this.data.length, Math.max(needed, this.prefixChars * 2, INITIAL_PREFIX_CHARS));
+        this.prefix = decode(this.data.slice(0, chars));
+        this.prefixChars = chars;
+        return this.prefix[index];
+    }
+    u16be(i: number): number { return ((this.at(i) ?? 0) << 8) | (this.at(i + 1) ?? 0); }
+    u16le(i: number): number { return (this.at(i) ?? 0) | ((this.at(i + 1) ?? 0) << 8); }
+    u32be(i: number): number { return ((this.u16be(i) << 16) >>> 0) + this.u16be(i + 2); }
+    u32le(i: number): number { return this.u16le(i) + ((this.u16le(i + 2) << 16) >>> 0); }
+    ascii(start: number, end: number): string {
+        let out = "";
+        for (let i = start; i < end; i++) {
+            const byte = this.at(i);
+            if (byte === undefined) return out;
+            out += String.fromCharCode(byte);
+        }
+        return out;
+    }
+}
+const INITIAL_PREFIX_CHARS = 64 * 1024;
+function decode(base64: string): Uint8Array {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+}
 /** Header/type/pixel checks bound decoding; the provider still verifies compressed pixels. */
 export function validImage(data: string, mediaType: string): boolean {
-    if (!data.length || data.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(data))
+    // Padding may only end the string, which is what a full atob would enforce.
+    if (!data.length || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data))
         return false;
-    let binary: string;
+    let b: Base64Bytes;
     try {
-        binary = atob(data);
+        b = new Base64Bytes(data);
+        return checkHeader(b, mediaType);
     }
     catch {
         return false;
     }
-    const b = Uint8Array.from(binary, char => char.charCodeAt(0));
-    const v = new DataView(b.buffer);
+}
+function checkHeader(b: Base64Bytes, mediaType: string): boolean {
     const bounded = (w: number, h: number) => w > 0 && h > 0 && w <= 16384 && h <= 16384 && w * h <= 32000000;
     if (mediaType === "image/png")
-        return b.length >= 33 && [137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => b[i] === n)
-            && v.getUint32(8) === 13 && binary.slice(12, 16) === "IHDR" && bounded(v.getUint32(16), v.getUint32(20));
+        return b.length >= 33 && [137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => b.at(i) === n)
+            && b.u32be(8) === 13 && b.ascii(12, 16) === "IHDR" && bounded(b.u32be(16), b.u32be(20));
     if (mediaType === "image/jpeg") {
-        if (b.length < 12 || b[0] !== 255 || b[1] !== 216 || b[b.length - 2] !== 255 || b[b.length - 1] !== 217)
+        if (b.length < 12 || b.at(0) !== 255 || b.at(1) !== 216 || b.at(b.length - 2) !== 255 || b.at(b.length - 1) !== 217)
             return false;
         let offset = 2;
         while (offset + 8 < b.length) {
-            if (b[offset++] !== 255)
+            if (b.at(offset++) !== 255)
                 return false;
-            while (b[offset] === 255)
+            while (b.at(offset) === 255)
                 offset++;
-            const marker = b[offset++]!;
-            if (marker === 0xda || marker === 0xd9)
+            const marker = b.at(offset++);
+            if (marker === undefined || marker === 0xda || marker === 0xd9)
                 return false;
             if (marker === 1 || (marker >= 0xd0 && marker <= 0xd7))
                 continue;
             if (offset + 2 > b.length)
                 return false;
-            const length = v.getUint16(offset);
+            const length = b.u16be(offset);
             if (length < 2 || offset + length > b.length)
                 return false;
             if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker))
-                return length >= 8 && bounded(v.getUint16(offset + 5), v.getUint16(offset + 3));
+                return length >= 8 && bounded(b.u16be(offset + 5), b.u16be(offset + 3));
             offset += length;
         }
         return false;
     }
     if (mediaType === "image/webp") {
-        if (b.length < 25 || binary.slice(0, 4) !== "RIFF" || binary.slice(8, 12) !== "WEBP" || v.getUint32(4, true) + 8 !== b.length)
+        if (b.length < 25 || b.ascii(0, 4) !== "RIFF" || b.ascii(8, 12) !== "WEBP" || b.u32le(4) + 8 !== b.length)
             return false;
-        const kind = binary.slice(12, 16);
-        const u24 = (i: number) => b[i]! + (b[i + 1]! << 8) + (b[i + 2]! << 16);
+        const kind = b.ascii(12, 16);
+        const u24 = (i: number) => (b.at(i) ?? 0) + ((b.at(i + 1) ?? 0) << 8) + ((b.at(i + 2) ?? 0) << 16);
         if (kind === "VP8X" && b.length >= 30)
             return bounded(u24(24) + 1, u24(27) + 1);
-        if (kind === "VP8 " && b.length >= 30 && b[23] === 0x9d && b[24] === 1 && b[25] === 0x2a)
-            return bounded(v.getUint16(26, true) & 0x3fff, v.getUint16(28, true) & 0x3fff);
-        if (kind === "VP8L" && b[20] === 0x2f) {
-            const bits = v.getUint32(21, true);
+        if (kind === "VP8 " && b.length >= 30 && b.at(23) === 0x9d && b.at(24) === 1 && b.at(25) === 0x2a)
+            return bounded(b.u16le(26) & 0x3fff, b.u16le(28) & 0x3fff);
+        if (kind === "VP8L" && b.at(20) === 0x2f) {
+            const bits = b.u32le(21);
             return bounded((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1);
         }
     }

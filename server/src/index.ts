@@ -14,7 +14,9 @@
  * KV: SUPERPASTE_KV (create with `wrangler kv namespace create SUPERPASTE_KV`)
  */
 
-import { buildSystemPrompt, validatePasteRequest, textBlocksOnly, MAX_TEXT_FIELD_CHARS, type PasteRequest } from "./paste.ts";
+import { sha256Hex } from "./hash.ts";
+import { buildPasteUserText, buildSystemPrompt, finalizePasteResponse, validatePasteRequest, MAX_TEXT_FIELD_CHARS, type PasteRequest } from "./paste.ts";
+import { DEFAULT_PRINCIPAL_DAILY_LIMITS, DEFAULT_TRIAL_LENGTH_DAYS } from "./quota.ts";
 import { readJsonBody, RequestError } from "./request.ts";
 import { publicTrialAuthConfig, verifiedTrialAccount, TrialAuthError, type TrialAuthEnv } from "./trial-auth.ts";
 export { QuotaLedger } from "./quota.ts";
@@ -42,6 +44,10 @@ export interface Env extends SmartShareEnv, TrialAuthEnv {
   /** Daily request ceilings, split so trial abuse can never lock out paying customers. */
   GLOBAL_TRIAL_DAILY_LIMIT?: string;
   GLOBAL_LICENSED_DAILY_LIMIT?: string;
+  /** Per-account (trial) and per-license daily ceilings, and the trial length. */
+  TRIAL_DAILY_LIMIT?: string;
+  LICENSED_DAILY_LIMIT?: string;
+  TRIAL_LENGTH_DAYS?: string;
   /** Optional owner/developer bypass key. Set via `wrangler secret put OWNER_LICENSE_KEY`.
    *  When the presented license key equals this value, validation succeeds without
    *  calling Polar — used by the creator to exercise the app without a paid license.
@@ -100,10 +106,24 @@ function authJson(body: unknown, status = 200): Response {
   return response;
 }
 
-// --- Helper: SHA-256 hex, so raw license keys never become KV key names ---
-async function sha256(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const TIMEOUT_BODY = { error: "timeout", message: "The request took too long. Try again." };
+
+function positiveIntVar(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return value !== undefined && value.trim() !== "" && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** Limits forwarded to the quota ledger, so operators tune them with [vars] alone. */
+function quotaLimits(env: Env, tier: "trial" | "licensed") {
+  return {
+    globalLimit: tier === "trial"
+      ? positiveIntVar(env.GLOBAL_TRIAL_DAILY_LIMIT, DEFAULT_GLOBAL_TRIAL_DAILY_LIMIT)
+      : positiveIntVar(env.GLOBAL_LICENSED_DAILY_LIMIT, DEFAULT_GLOBAL_LICENSED_DAILY_LIMIT),
+    principalLimit: tier === "trial"
+      ? positiveIntVar(env.TRIAL_DAILY_LIMIT, DEFAULT_PRINCIPAL_DAILY_LIMITS.trial)
+      : positiveIntVar(env.LICENSED_DAILY_LIMIT, DEFAULT_PRINCIPAL_DAILY_LIMITS.licensed),
+    trialDays: positiveIntVar(env.TRIAL_LENGTH_DAYS, DEFAULT_TRIAL_LENGTH_DAYS),
+  };
 }
 
 // --- Request validation ---
@@ -133,13 +153,13 @@ function validateShareRequest(b: Record<string, unknown>): { ok: true; req: Shar
 }
 
 // --- License key validation (Polar.sh) ---
-async function validateLicense(key: string, env: Env, deadline: number): Promise<boolean> {
+/** keyHash is sha256Hex(key), passed in so callers that also need it hash once. */
+async function validateLicense(key: string, keyHash: string, env: Env, deadline: number): Promise<boolean> {
   // Owner/developer bypass — value lives in a Cloudflare secret, never in source.
   if (env.OWNER_LICENSE_KEY && key === env.OWNER_LICENSE_KEY) {
     return true;
   }
 
-  const keyHash = await sha256(key);
   const cacheKey = `license_valid:${keyHash}`;
 
   const cached = await env.SUPERPASTE_KV.get(cacheKey);
@@ -198,7 +218,7 @@ async function handleRequest(request: Request, env: Env, deadline: number): Prom
           const account = await verifiedTrialAccount(request, env, deadline, nonce as string | undefined);
           if (!env.QUOTA_LEDGER) return authJson({ error: "trial_auth_unavailable" }, 503);
           const status = await env.QUOTA_LEDGER.get(env.QUOTA_LEDGER.idFromName("trial-v1")).fetch("https://quota.internal/status", {
-            method: "POST", body: JSON.stringify({ principal: account.principal, tier: "trial", globalLimit: 300, operation: "status" }),
+            method: "POST", body: JSON.stringify({ principal: account.principal, tier: "trial", ...quotaLimits(env, "trial"), operation: "status" }),
             signal: AbortSignal.timeout(Math.max(1, deadline-Date.now())),
           });
           if (!status.ok) return authJson({ error: "trial_auth_unavailable" }, 503);
@@ -220,8 +240,12 @@ async function handleRequest(request: Request, env: Env, deadline: number): Prom
     const smartShareResponse = await handleSmartShareRequest(request, env);
     if (smartShareResponse) return smartShareResponse;
 
+    if ((url.pathname === "/v1/validate-license" || url.pathname === "/v1/messages") && request.method !== "POST") {
+      return new Response(JSON.stringify({ error: "method_not_allowed" }), { status: 405, headers: { "Content-Type": "application/json", Allow: "POST" } });
+    }
+
     // --- Route: POST /v1/validate-license ---
-    if (request.method === "POST" && url.pathname === "/v1/validate-license") {
+    if (url.pathname === "/v1/validate-license") {
       const { success } = await env.VALIDATE_LIMITER.limit({ key: clientIP });
       if (!success) {
         return json({ error: "too_many_requests", message: "Too many requests. Slow down." }, 429);
@@ -232,7 +256,8 @@ async function handleRequest(request: Request, env: Env, deadline: number): Prom
         if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "bad_request" }, 400);
         const key = (body as Record<string, unknown>).key;
         if (typeof key !== "string" || key.trim().length === 0 || key.length > 512) return json({ valid: false, error: "invalid_key" }, 400);
-        return json({ valid: await validateLicense(key.trim(), env, deadline) });
+        const trimmed = key.trim();
+        return json({ valid: await validateLicense(trimmed, await sha256Hex(trimmed), env, deadline) });
       } catch (err) {
         if (err instanceof RequestError) return json({ error: "bad_request", message: err.message }, err.status);
         const e = err as { status?: number; error?: string; message?: string };
@@ -241,14 +266,14 @@ async function handleRequest(request: Request, env: Env, deadline: number): Prom
     }
 
     // --- Route: POST /v1/messages ---
-    if (request.method !== "POST" || url.pathname !== "/v1/messages") {
-      return new Response("Not Found", { status: 404 });
+    if (url.pathname !== "/v1/messages") {
+      return json({ error: "not_found" }, 404);
     }
 
     const licenseKey = request.headers.get("X-License-Key");
 
-    // Per-IP burst limit — X-Device-ID is client-controlled, so per-device
-    // limits alone can be bypassed by rotating IDs. This can't.
+    // Per-IP burst limit. Daily quota follows the verified account or license,
+    // and this stops a single source flooding the endpoints regardless.
     const { success } = await env.IP_LIMITER.limit({ key: clientIP });
     if (!success) {
       return json({ error: "too_many_requests", message: "Too many requests. Slow down." }, 429);
@@ -309,6 +334,9 @@ async function handleRequest(request: Request, env: Env, deadline: number): Prom
     } else {
       const validated = validatePasteRequest(rawBody);
       if (!validated.ok) {
+        if (validated.code === "image_too_large") {
+          return json({ error: "image_too_large", message: "The screenshot is too large to send. Try a smaller window." }, 413);
+        }
         return json({ error: "bad_request", message: validated.error }, 400);
       }
       pasteReq = validated.req;
@@ -317,29 +345,34 @@ async function handleRequest(request: Request, env: Env, deadline: number): Prom
     // Gate: license key or trial. Global caps sit BEHIND auth and are split by
     // tier so unauthenticated floods (or trial abuse) can't starve paying users.
     let trialExpiresAt: number | undefined;
+    let refund: () => Promise<void> = async () => {};
     try {
       if (!env.QUOTA_LEDGER) return json({ error: "service_unavailable", message: "The service is temporarily unavailable." }, 503);
       let principal: string;
       let tier: "trial" | "licensed";
       if (licenseKey) {
-        if (licenseKey.length > 512 || !await validateLicense(licenseKey, env, deadline)) return json({ error: "license_invalid", message: "License key is not valid." }, 403);
+        if (licenseKey.length > 512) return json({ error: "license_invalid", message: "License key is not valid." }, 403);
+        principal = await sha256Hex(licenseKey);
+        if (!await validateLicense(licenseKey, principal, env, deadline)) return json({ error: "license_invalid", message: "License key is not valid." }, 403);
         tier = "licensed";
-        principal = await sha256(licenseKey);
       } else {
         const account = await verifiedTrialAccount(request, env, deadline);
         tier = "trial";
         principal = account.principal;
       }
-      const configured = Number(tier === "trial" ? env.GLOBAL_TRIAL_DAILY_LIMIT : env.GLOBAL_LICENSED_DAILY_LIMIT);
-      const globalLimit = Number.isSafeInteger(configured) && configured > 0 ? configured : (tier === "trial" ? DEFAULT_GLOBAL_TRIAL_DAILY_LIMIT : DEFAULT_GLOBAL_LICENSED_DAILY_LIMIT);
-      if (deadline - Date.now() < 1000) return json({ error: "timeout" }, 504);
+      const limits = quotaLimits(env, tier);
+      if (deadline - Date.now() < 1000) return json(TIMEOUT_BODY, 504);
       const ledger = env.QUOTA_LEDGER.get(env.QUOTA_LEDGER.idFromName(`${tier}-v1`));
       const reservation = await ledger.fetch("https://quota.internal/reserve", {
-        method: "POST", body: JSON.stringify({ principal, tier, globalLimit }), signal: AbortSignal.timeout(Math.max(1, deadline-Date.now())),
+        method: "POST", body: JSON.stringify({ principal, tier, ...limits }), signal: AbortSignal.timeout(Math.max(1, deadline-Date.now())),
       });
       if (!reservation.ok) return new Response(await reservation.text(), { status: reservation.status, headers: { "Content-Type": "application/json" } });
-      const details = await reservation.json() as { trial_expires_at?: number };
+      const details = await reservation.json() as { trial_expires_at?: number; reservation_id?: string };
       if (tier === "trial" && Number.isFinite(details.trial_expires_at)) trialExpiresAt = details.trial_expires_at;
+      const reservationId = details.reservation_id;
+      if (typeof reservationId === "string") {
+        refund = () => releaseReservation(ledger, { principal, tier, operation: "refund", reservation: reservationId }, deadline);
+      }
     } catch (err: unknown) {
       if (err instanceof TrialAuthError) return json({ error: err.code, message: err.message }, err.status);
       const e = err as { status?: number; error?: string; message?: string };
@@ -347,7 +380,7 @@ async function handleRequest(request: Request, env: Env, deadline: number): Prom
     }
 
     // A storage/validation dependency may have outlived the response deadline.
-    if (Date.now() >= deadline) return json({ error: "timeout" }, 504);
+    if (Date.now() >= deadline) return json(TIMEOUT_BODY, 504);
     // Build the Anthropic request server-side.
     const anthropicBody = shareCampaign && sharePlatform
       ? buildShareAnthropicBody(shareCampaign, sharePlatform)
@@ -371,36 +404,74 @@ async function handleRequest(request: Request, env: Env, deadline: number): Prom
       return json({ error: "upstream_error", message: "The AI service didn't respond. Try again." }, 502);
     }
 
-    // Reservations are durable before dispatch and remain charged on transport failure.
+    // Reservations are durable before dispatch and remain charged on transport
+    // failure: a lost connection does not prove that no inference ran. An HTTP
+    // error status is a definite rejection, so it is refunded.
+    if (!anthropicResponse.ok) {
+      await refund();
+      return upstreamFailure(anthropicResponse, shareCampaign ? "Couldn't write the post. Try again." : "The AI service returned an error. Try again.");
+    }
+
     let rawResponseBody: string;
     try { rawResponseBody = await anthropicResponse.text(); }
     catch { return json({ error: "upstream_error", message: "The AI service didn't respond. Try again." }, 502); }
 
     if (shareCampaign && sharePlatform) {
-      // The paste path forwards Anthropic's error body as-is. Magic Copy must
-      // not: a campaign comes from a third party, and an upstream error can echo
-      // request content, so forwarding it would hand campaign text to the
-      // sharer. Report a clean failure instead.
-      if (!anthropicResponse.ok) {
-        console.error(`Magic Copy upstream status ${anthropicResponse.status}`);
-        return json(
-          { error: "upstream_error", message: "Couldn't write the post. Try again." },
-          502,
-        );
-      }
-
       // Magic Copy pastes without a review screen, so campaign guardrails are
       // enforced here rather than reported. The response is rebuilt in
       // Anthropic's shape so the client parses it exactly as a normal paste.
       const finalized = finalizeShareResponse(rawResponseBody, shareCampaign, sharePlatform);
-      return withTrialExpiration(finalized ?? json({ error: "upstream_error", message: "The writer returned an invalid post." }, 502), trialExpiresAt);
+      if (!finalized) {
+        // Nothing reaches the user, so the attempt is not charged.
+        await refund();
+        return withTrialExpiration(json({ error: "upstream_error", message: "The writer returned an invalid post." }, 502), trialExpiresAt);
+      }
+      return withTrialExpiration(finalized, trialExpiresAt);
     }
 
-    const responseBody = textBlocksOnly(rawResponseBody, anthropicResponse.ok);
-    return withTrialExpiration(new Response(responseBody, {
-      status: anthropicResponse.status,
+    const finalized = finalizePasteResponse(rawResponseBody);
+    if (!finalized) {
+      await refund();
+      console.error("Anthropic paste response was not a usable message");
+      return withTrialExpiration(json({ error: "upstream_error", message: "The AI service returned an invalid response. Try again." }, 502), trialExpiresAt);
+    }
+    // An empty reply (including one cut off before any text) delivers nothing.
+    if (!finalized.hasText) await refund();
+    return withTrialExpiration(new Response(finalized.body, {
+      status: 200,
       headers: { "Content-Type": "application/json" },
     }), trialExpiresAt);
+}
+
+/**
+ * Report an upstream HTTP error without forwarding its body: error bodies can
+ * echo request content (screenshot text, campaign text). Only the status and
+ * Anthropic's machine-readable error type are logged.
+ */
+async function upstreamFailure(response: Response, message: string): Promise<Response> {
+  let type = "";
+  try {
+    const parsed = JSON.parse((await response.text()).slice(0, 4096)) as { error?: { type?: unknown } };
+    if (typeof parsed?.error?.type === "string" && /^[a-z_]{1,64}$/.test(parsed.error.type)) type = parsed.error.type;
+  } catch { /* the status alone is enough */ }
+  console.error(`Anthropic upstream status ${response.status}${type ? ` (${type})` : ""}`);
+  if (response.status === 429 || response.status === 529) {
+    return json({ error: "upstream_busy", message: "The AI service is busy right now. Try again in a moment." }, 503);
+  }
+  return json({ error: "upstream_error", message }, 502);
+}
+
+/** Best effort: a failed refund leaves the attempt charged, which is the safe side. */
+async function releaseReservation(ledger: DurableObjectStub, body: Record<string, unknown>, deadline: number): Promise<void> {
+  try {
+    const response = await ledger.fetch("https://quota.internal/refund", {
+      method: "POST", body: JSON.stringify(body),
+      signal: AbortSignal.timeout(Math.max(250, Math.min(2000, deadline - Date.now()))),
+    });
+    if (!response.ok) console.error(`Quota refund rejected (${response.status})`);
+  } catch {
+    console.error("Quota refund failed");
+  }
 }
 
 function withTrialExpiration(response: Response, expiresAt: number | undefined): Response {
@@ -418,7 +489,7 @@ export default {
       return await Promise.race([
         handleRequest(request, env, deadline),
         new Promise<Response>(resolve => {
-          timer = setTimeout(() => resolve(json({ error: "timeout", message: "The request took too long. Try again." }, 504)), REQUEST_BUDGET_MS);
+          timer = setTimeout(() => resolve(json(TIMEOUT_BODY, 504)), REQUEST_BUDGET_MS);
         }),
       ]);
     } finally { if (timer !== undefined) clearTimeout(timer); }
@@ -428,8 +499,8 @@ export default {
 /**
  * Apply campaign guardrails to a raw Anthropic response.
  *
- * Returns null when the body could not be understood, so the caller falls back
- * to passing the upstream response through untouched.
+ * Returns null when the body is not a finished message, so the caller reports
+ * an error instead of pasting a partial or malformed post.
  */
 function finalizeShareResponse(
   responseBody: string,
@@ -512,17 +583,7 @@ function buildPasteAnthropicBody(pasteReq: PasteRequest) {
               data: pasteReq.image.data,
             },
           },
-          {
-            type: "text",
-            text: [
-              pasteReq.app_name ? `Application: ${pasteReq.app_name}` : null,
-              pasteReq.window_title ? `Window: ${pasteReq.window_title}` : null,
-              "",
-              "Generate the appropriate response based on what you see.",
-            ]
-              .filter((line) => line !== null)
-              .join("\n"),
-          },
+          { type: "text", text: buildPasteUserText(pasteReq) },
         ],
       },
     ],

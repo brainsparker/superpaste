@@ -90,10 +90,20 @@ final class TrialAccountService: NSObject, ObservableObject, ASWebAuthentication
         guard let response = response as? HTTPURLResponse, data.count <= 128*1024 else { throw TrialAuthorization.AuthError.signInFailed }
         guard (200...299).contains(response.statusCode) else {
             if response.statusCode == 403 { throw TrialAuthorization.AuthError.unverifiedEmail }
-            if response.statusCode == 401 { throw LLMService.LLMError.trialSignInRequired }
+            if response.statusCode == 401 || Self.isInvalidGrant(status: response.statusCode, data: data) {
+                throw LLMService.LLMError.trialSignInRequired
+            }
+            if (500...599).contains(response.statusCode) { throw LLMService.LLMError.serverError(response.statusCode) }
             throw TrialAuthorization.AuthError.signInFailed
         }
         return data
+    }
+    /// OAuth token endpoints answer a revoked or expired refresh token with
+    /// 400 invalid_grant (RFC 6749 §5.2); only that means the session is gone.
+    private static func isInvalidGrant(status: Int, data: Data) -> Bool {
+        guard status == 400,
+              let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return body["error"] as? String == "invalid_grant"
     }
     private func configuration() async throws -> TrialAuthorization.Configuration {
         var parts = URLComponents(url: baseURL.appendingPathComponent("config"), resolvingAgainstBaseURL: false)!
@@ -165,13 +175,35 @@ final class TrialAccountService: NSObject, ObservableObject, ASWebAuthentication
         refreshTask = task
         defer { if ticket == generation { refreshTask = nil } }
         do { return try await task.value }
-        catch is CancellationError { throw CancellationError() }
-        catch { throw LLMService.LLMError.trialSignInRequired }
+        catch { throw Self.refreshFailure(error) }
+    }
+    /// Only a rejected session means "sign in again". A dropped connection or
+    /// a server outage during refresh must say so, or users sign in over and
+    /// over to fix a problem that isn't theirs.
+    static func refreshFailure(_ error: Error) -> Error {
+        switch error {
+        case is CancellationError: return CancellationError()
+        case let error as LLMService.LLMError: return error
+        case let error as URLError where error.code == .cancelled: return CancellationError()
+        case let error as URLError where error.code == .timedOut: return LLMService.LLMError.timeout
+        case let error as URLError: return LLMService.LLMError.networkError(error)
+        case TrialAuthorization.AuthError.unverifiedEmail: return LLMService.LLMError.trialEmailUnverified
+        case is TrialAuthorization.AuthError: return LLMService.LLMError.trialSignInRequired
+        default: return LLMService.LLMError.invalidResponse
+        }
     }
     func recordTrialExpiration(_ date: Date, authorization: String?) {
         guard var value = credential, authorization == "Bearer " + value.idToken else { return }
         value.trialExpiresAt = date
         do { try persist(value, ticket: generation) } catch { errorMessage = error.localizedDescription }
+    }
+    /// Abandons an in-progress sign-in and keeps whatever account was already
+    /// signed in. Cancelling "Sign in again" must not sign the user out.
+    func cancelSignIn() {
+        guard isSigningIn else { return }
+        generation += 1
+        webSession?.cancel(); finishBrowser(.failure(CancellationError()))
+        isSigningIn = false; errorMessage = nil
     }
     func signOut() {
         generation += 1

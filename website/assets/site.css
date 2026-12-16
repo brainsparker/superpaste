@@ -1,0 +1,247 @@
+/* SuperPaste shared design system. Every page links this file first; page
+   <style> blocks only add layout specific to that page. */
+
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url(/assets/fonts/bricolage-grotesque-latin.woff2) format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url(/assets/fonts/jetbrains-mono-latin.woff2) format('woff2');
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg: #0d0c0a;
+  --surface: #14130f;
+  --surface-2: #1a1914;
+  --border: rgba(243, 239, 230, 0.09);
+  --border-strong: rgba(243, 239, 230, 0.2);
+  --text: #f3efe6;
+  --text-2: #bdb6a8;
+  --text-3: #948d80;
+  --accent: #d4ff3a;
+  --accent-ink: #0d0c0a;
+  --accent-soft: rgba(212, 255, 58, 0.14);
+  --warn: #ffb35c;
+  --warn-soft: rgba(255, 179, 92, 0.1);
+
+  /* Older page styles refer to these names. */
+  --blue: var(--accent);
+  --green: var(--accent);
+  --amber: var(--warn);
+
+  --font: 'Bricolage Grotesque', ui-sans-serif, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  --radius: 14px;
+  --radius-sm: 6px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html { scroll-behavior: smooth; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-optical-sizing: auto;
+  font-size: 17px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection { background: var(--accent); color: var(--accent-ink); }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 2px; }
+
+h1, h2, h3 { text-wrap: balance; font-weight: 700; letter-spacing: -0.025em; }
+p { text-wrap: pretty; }
+button { font: inherit; }
+strong { color: var(--text); font-weight: 600; }
+code, pre { font-family: var(--mono); font-size: 0.9em; }
+
+a { color: var(--text); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; transition: text-decoration-color 0.2s var(--ease-snap); }
+a:hover { text-decoration-color: var(--accent); }
+
+.skip-link { position: fixed; top: -100px; left: 16px; z-index: 200; }
+.skip-link:focus { top: 12px; }
+
+/* Keycap: the brand's one recurring object. */
+.key, kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35em;
+  min-width: 1.9em;
+  padding: 0.12em 0.5em 0.18em;
+  font-family: var(--mono);
+  font-size: 0.85em;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 3px;
+  border-radius: var(--radius-sm);
+  vertical-align: 0.06em;
+}
+
+/* Small mono label above headings. */
+.label, .section-label, .page-label {
+  display: block;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  margin-bottom: 18px;
+}
+
+.label::before, .section-label::before, .page-label::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 10px;
+  background: var(--accent);
+  vertical-align: 0.05em;
+}
+
+/* Text that SuperPaste wrote is shown highlighted, like a fresh insertion. */
+.inserted {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft));
+  box-shadow: inset 0 -2px 0 var(--accent);
+  color: var(--text);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  padding: 0 2px;
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 11px 20px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  text-decoration: none;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 0.2s var(--ease-snap), background-color 0.2s var(--ease-snap), border-color 0.2s var(--ease-snap);
+}
+
+.btn-primary { background: var(--accent); color: var(--accent-ink); }
+.btn-primary:hover { background: #e2ff70; transform: translateY(-1px); }
+.btn-primary:active { transform: translateY(1px); }
+.btn-ghost { background: transparent; color: var(--text); border-color: var(--border-strong); }
+.btn-ghost:hover { border-color: var(--text-3); background: rgba(243, 239, 230, 0.04); }
+.btn-large { padding: 15px 26px; font-size: 16px; }
+.btn .key { font-size: 12px; background: rgba(13, 12, 10, 0.12); border-color: rgba(13, 12, 10, 0.35); color: inherit; }
+
+/* Nav */
+.site-nav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 0 40px;
+  height: 64px;
+  background: rgba(13, 12, 10, 0.86);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--border);
+}
+
+.nav-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.nav-logo .key { font-size: 12px; transition: transform 0.12s var(--ease-snap), border-bottom-width 0.12s var(--ease-snap); }
+.nav-logo:hover .key { transform: translateY(2px); border-bottom-width: 1px; }
+
+.nav-links { display: flex; align-items: center; gap: 28px; list-style: none; }
+.nav-links a, .nav-back { font-size: 14px; color: var(--text-2); text-decoration: none; transition: color 0.2s var(--ease-snap); }
+.nav-links a:hover, .nav-back:hover { color: var(--text); }
+.site-nav .btn { padding: 8px 14px; font-size: 14px; }
+
+/* Footer */
+.site-footer {
+  border-top: 1px solid var(--border);
+  padding: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.site-footer-simple { display: block; text-align: center; }
+.site-footer-simple a { margin: 0 2px; }
+
+.site-footer ul { display: flex; gap: 24px; list-style: none; flex-wrap: wrap; }
+.site-footer a { color: var(--text-2); text-decoration: none; }
+.site-footer a:hover { color: var(--text); }
+
+/* Forms (Smart Share) */
+input[type="text"], input[type="url"], input[type="date"], textarea {
+  width: 100%;
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  transition: border-color 0.2s var(--ease-snap), box-shadow 0.2s var(--ease-snap);
+}
+
+input::placeholder, textarea::placeholder { color: var(--text-3); opacity: 0.8; }
+input:focus-visible, textarea:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* Scroll reveal: only runs when the page script adds .js-reveal. */
+.js-reveal [data-reveal] { opacity: 0; transform: translateY(18px); transition: opacity 0.68s var(--ease), transform 0.68s var(--ease); }
+.js-reveal [data-reveal].is-in { opacity: 1; transform: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+  .js-reveal [data-reveal] { opacity: 1; transform: none; }
+}
+
+@media (max-width: 768px) {
+  .site-nav { padding: 0 20px; }
+  .nav-links { display: none; }
+  .site-footer { flex-direction: column; text-align: center; padding: 32px 20px; }
+  .site-footer ul { justify-content: center; }
+}

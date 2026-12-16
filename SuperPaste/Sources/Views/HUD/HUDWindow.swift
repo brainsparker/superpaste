@@ -70,7 +70,10 @@ final class HUDWindowController: ObservableObject {
         // Create SwiftUI content
         let contentView = HUDContentView(hudState: hudState)
         let hostingView = NSHostingView(rootView: contentView)
-        hostingView.sizingOptions = [.intrinsicContentSize]
+        // The controller sets the panel frame itself. Letting the hosting view
+        // resize the window too moves it from the bottom-left corner first,
+        // which shows as a jump before the origin is corrected.
+        hostingView.sizingOptions = []
         hostingView.frame = panel.contentView?.bounds ?? .zero
         hostingView.autoresizingMask = [.width, .height]
 
@@ -108,6 +111,8 @@ final class HUDWindowController: ObservableObject {
         }
     }
 
+    /// Size and position are applied in one setFrame, anchored to the
+    /// configured corner, so a height change never moves the opposite edge.
     private func resizeToFit() {
         guard let panel, let hostingView else { return }
 
@@ -115,26 +120,21 @@ final class HUDWindowController: ObservableObject {
         hostingView.layoutSubtreeIfNeeded()
 
         let fittingSize = hostingView.fittingSize
-        guard fittingSize.width > 0, fittingSize.height > 0 else { return }
+        guard fittingSize.width > 0, fittingSize.height > 0,
+              let screen = targetScreen() else { return }
 
-        panel.setContentSize(fittingSize)
-        updatePosition()
+        let origin = hudState.position.origin(hudSize: fittingSize, screenFrame: screen.visibleFrame, margin: 16)
+        let frame = NSRect(origin: origin, size: fittingSize).integral
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+        }
     }
 
-    func updatePosition() {
-        guard let panel = panel,
-              let screen = NSScreen.main else { return }
-
-        let screenFrame = screen.visibleFrame
-        let panelSize = panel.frame.size
-        let position = hudState.position
-
-        let origin = position.origin(
-            hudSize: panelSize,
-            screenFrame: screenFrame,
-            margin: 16
-        )
-
-        panel.setFrameOrigin(origin)
+    private func targetScreen() -> NSScreen? {
+        let screens = NSScreen.screens
+        if let index = HUDPosition.screenIndex(containing: hudState.anchorWindowFrame, screenFrames: screens.map(\.frame)) {
+            return screens[index]
+        }
+        return NSScreen.main ?? screens.first
     }
 }

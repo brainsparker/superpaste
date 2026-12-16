@@ -25,7 +25,7 @@ struct AboutPage: View {
                     .font(.body.weight(.medium))
                     .foregroundColor(.secondary)
 
-                Text("Press \u{2325}V anywhere and the right words appear at your cursor. No copying, prompting, or app switching.")
+                Text("Press \(HotkeyPreset.current.shortName) anywhere and the right words appear at your cursor. No copying, prompting, or app switching.")
                     .font(.body)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)

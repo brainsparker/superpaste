@@ -40,6 +40,20 @@ final class LLMService {
         case campaignBlocked(String)
         /// Magic Copy needs the SuperPaste backend, not a bring-your-own provider.
         case shareUnavailableInBYOKMode
+        /// Hosted: the AI provider behind the Worker is overloaded or rate
+        /// limiting it. Not the user's quota.
+        case upstreamBusy
+        /// Hosted: the AI provider behind the Worker returned an error.
+        case upstreamError
+        /// Hosted: the shared trial capacity for today is used up. Distinct
+        /// from the user's own daily limit (`dailyLimitReached`).
+        case serviceBusy
+        /// Hosted: the route or method doesn't exist, so this build and the
+        /// service disagree about the API.
+        case serviceOutOfDate(Int)
+        /// Hosted: an error code this build doesn't know, with the server's
+        /// own human-readable explanation.
+        case serverMessage(Int, String)
 
         var errorDescription: String? {
             switch self {
@@ -89,6 +103,16 @@ final class LLMService {
                 return reason
             case .shareUnavailableInBYOKMode:
                 return "Magic Copy needs the SuperPaste backend."
+            case .upstreamBusy:
+                return "The AI provider is busy. Try again in a moment."
+            case .upstreamError:
+                return "The AI provider returned an error."
+            case .serviceBusy:
+                return "Today's shared trial capacity is used up."
+            case .serviceOutOfDate(let code):
+                return "The SuperPaste service didn't recognize this request (\(code))."
+            case .serverMessage(_, let message):
+                return message
             }
         }
 
@@ -138,6 +162,16 @@ final class LLMService {
                 return reason
             case .shareUnavailableInBYOKMode:
                 return "Magic Copy works through the SuperPaste service \u{2014} switch your provider in Settings to use it."
+            case .upstreamBusy:
+                return "The AI provider is overloaded right now \u{2014} not your limit. Try again in a moment."
+            case .upstreamError:
+                return "The AI provider had a problem with that request. Try again in a moment."
+            case .serviceBusy:
+                return "SuperPaste's free trial capacity for today is used up. It resets tomorrow, or add your own API key in Settings."
+            case .serviceOutOfDate:
+                return "This version of SuperPaste is out of sync with the service. Check for updates in the menu bar."
+            case .serverMessage(_, let message):
+                return message
             }
         }
     }
@@ -409,40 +443,53 @@ final class LLMService {
         if let milliseconds = httpResponse.value(forHTTPHeaderField: "X-SuperPaste-Trial-Expires-At").flatMap(Double.init), milliseconds.isFinite {
             await TrialAccountService.shared.recordTrialExpiration(Date(timeIntervalSince1970: milliseconds/1000), authorization: urlRequest.value(forHTTPHeaderField: "Authorization"))
         }
-        switch httpResponse.statusCode {
-        case 200...299:
-            break
-        case 401...403:
-            let failure = Self.hostedAccessError(status: httpResponse.statusCode, data: data)
+        guard (200...299).contains(httpResponse.statusCode) else {
+            let failure = Self.hostedError(status: httpResponse.statusCode, data: data)
             if case .trialExpired = failure {
                 await TrialAccountService.shared.recordTrialExpiration(Date(), authorization: urlRequest.value(forHTTPHeaderField: "Authorization"))
             }
             throw failure
-        case 422:
-            // Magic Copy only: the campaign link is unusable, or the draft broke
-            // one of the campaign's guardrails and must not be pasted.
-            let body = try? JSONDecoder().decode(WorkerErrorResponse.self, from: data)
-            switch body?.error {
-            case "campaign_expired":
-                throw LLMError.campaignExpired
-            case "campaign_blocked":
-                throw LLMError.campaignBlocked(
-                    body?.message ?? "That draft broke one of the campaign's rules \u{2014} nothing was pasted."
-                )
-            default:
-                throw LLMError.campaignInvalid
-            }
-        case 429:
-            if let errorBody = try? JSONDecoder().decode(WorkerErrorResponse.self, from: data),
-               errorBody.error == "rate_limited" {
-                throw LLMError.dailyLimitReached
-            }
-            throw LLMError.rateLimited
-        default:
-            throw LLMError.serverError(httpResponse.statusCode)
         }
 
         return try parseAnthropicResponse(data: data)
+    }
+
+    /// Maps a non-2xx Worker response to the error the user sees.
+    static func hostedError(status: Int, data: Data) -> LLMError {
+        let body = try? JSONDecoder().decode(WorkerErrorResponse.self, from: data)
+        switch (status, body?.error) {
+        case (401...403, _):
+            return hostedAccessError(status: status, data: data)
+        case (422, "campaign_expired"):
+            return .campaignExpired
+        case (422, "campaign_blocked"):
+            return .campaignBlocked(serverMessage(body) ?? "That draft broke one of the campaign's rules \u{2014} nothing was pasted.")
+        case (422, _):
+            // Magic Copy only: the campaign link is unusable.
+            return .campaignInvalid
+        case (429, "rate_limited"):
+            return .dailyLimitReached
+        case (_, "upstream_busy"):
+            return .upstreamBusy
+        case (_, "upstream_error"):
+            return .upstreamError
+        case (_, "service_busy"):
+            return .serviceBusy
+        case (_, "not_found"), (_, "method_not_allowed"), (404, _), (405, _):
+            return .serviceOutOfDate(status)
+        case (429, _):
+            return .rateLimited
+        default:
+            if let message = serverMessage(body) { return .serverMessage(status, message) }
+            return .serverError(status)
+        }
+    }
+
+    /// The Worker's human-readable explanation, bounded so a misbehaving
+    /// proxy can't flood the HUD.
+    private static func serverMessage(_ body: WorkerErrorResponse?) -> String? {
+        guard let message = body?.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { return nil }
+        return message.count > 200 ? String(message.prefix(199)) + "\u{2026}" : message
     }
 
     /// Only our explicit entitlement error codes can change account/trial UI.
@@ -560,7 +607,7 @@ final class LLMService {
             throw LLMError.serverError(httpResponse.statusCode)
         }
 
-        return try parseAnthropicResponse(data: data)
+        return Self.cleanDirectOutput(try parseAnthropicResponse(data: data))
     }
 
     /// Parse an Anthropic-format response body.
@@ -726,7 +773,7 @@ final class LLMService {
             throw LLMError.serverError(httpResponse.statusCode)
         }
 
-        return try parseOpenAIResponse(data: data)
+        return Self.cleanDirectOutput(try parseOpenAIResponse(data: data))
     }
 
     func parseOpenAIResponse(data: Data) throws -> String {
@@ -774,12 +821,72 @@ final class LLMService {
         }
     }
 
-    private func buildTextPrompt(context: ScreenCaptureService.CapturedContext) -> String {
+    func buildTextPrompt(context: ScreenCaptureService.CapturedContext, now: Date = Date()) -> String {
+        Self.buildTextPrompt(appName: context.appName, windowTitle: context.windowTitle, now: now)
+    }
+
+    static func buildTextPrompt(appName: String?, windowTitle: String?, now: Date = Date()) -> String {
         var parts: [String] = []
-        if let app = context.appName { parts.append("Application: \(app)") }
-        if let window = context.windowTitle, !window.isEmpty { parts.append("Window: \(window)") }
+        if let appName { parts.append("Application: \(appName)") }
+        if let windowTitle, !windowTitle.isEmpty { parts.append("Window: \(windowTitle)") }
+        parts.append("Today's date: \(promptDate(now))")
         parts.append("")
-        parts.append("Generate the appropriate response based on what you see.")
+        parts.append("Write only the text for the focused field, based on what you see.")
         return parts.joined(separator: "\n")
+    }
+
+    static func promptDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEEE, MMMM d, yyyy"
+        return formatter.string(from: date)
+    }
+
+    /// Direct providers get the same rules as the Worker prompt but follow
+    /// them less reliably. Undo the three most common slips, each only when
+    /// it wraps or leads the whole output, so legitimate content survives.
+    static func cleanDirectOutput(_ text: String) -> String {
+        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // A leading "Here's your reply:" line, when something follows it.
+        if let newline = result.firstIndex(of: "\n") {
+            let first = result[..<newline].trimmingCharacters(in: .whitespaces)
+            let lower = first.lowercased()
+            let rest = result[result.index(after: newline)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if (lower.hasPrefix("here's") || lower.hasPrefix("here is") || lower.hasPrefix("here\u{2019}s")),
+               first.hasSuffix(":"), !rest.isEmpty {
+                result = rest
+            }
+        }
+
+        // One markdown fence pair around everything.
+        var lines = result.components(separatedBy: "\n")
+        if lines.count >= 3,
+           lines[0].trimmingCharacters(in: .whitespaces).hasPrefix("\u{60}\u{60}\u{60}"),
+           lines[lines.count - 1].trimmingCharacters(in: .whitespaces) == "\u{60}\u{60}\u{60}" {
+            let opener = lines[0].trimmingCharacters(in: .whitespaces).dropFirst(3)
+            // An opener like ```swift carries a language tag; one with spaces is prose.
+            if !opener.contains(" ") {
+                lines.removeFirst()
+                lines.removeLast()
+                let inner = lines.joined(separator: "\n")
+                if !inner.contains("\u{60}\u{60}\u{60}") {
+                    result = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+
+        // One pair of quotes around everything, when no other quote of that
+        // kind appears inside (so a reply that merely starts and ends with
+        // separate quotations is left alone).
+        for (open, close) in [("\"", "\""), ("\u{201C}", "\u{201D}")] where result.count >= 2 {
+            guard result.hasPrefix(open), result.hasSuffix(close) else { continue }
+            let inner = String(result.dropFirst().dropLast())
+            if !inner.contains(open), !inner.contains(close), !inner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            break
+        }
+        return result
     }
 }

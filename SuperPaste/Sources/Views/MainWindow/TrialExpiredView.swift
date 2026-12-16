@@ -38,7 +38,7 @@ struct TrialExpiredView: View {
             Text("SuperPaste")
                 .font(.title.bold())
 
-            Text("Press Option V. Text appears.")
+            Text("Press \(HotkeyPreset.current.displayName). Text appears.")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
         }

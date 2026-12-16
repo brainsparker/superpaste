@@ -21,7 +21,9 @@ struct TrialAccountView: View {
                 .buttonStyle(.borderedProminent).disabled(account.isSigningIn)
                 if account.isSigningIn { ProgressView().controlSize(.small) }
                 if account.hasSession || account.isSigningIn {
-                    Button(account.isSigningIn ? "Cancel" : "Sign out") { account.signOut() }
+                    Button(account.isSigningIn ? "Cancel" : "Sign out") {
+                        if account.isSigningIn { account.cancelSignIn() } else { account.signOut() }
+                    }
                 }
             }
             if let message = account.errorMessage {

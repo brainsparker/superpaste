@@ -22,8 +22,9 @@ import { containsPhrase, containsRequiredUrl } from "./text.ts";
  *    cannot predict when writing the campaign cannot be closed early.
  * 4. ./schema.ts has already stripped control characters and bidi overrides and
  *    capped every field length before anything reaches here.
- * 5. Output is checked after generation (`validateGeneratedCopy`) and the user
- *    reviews the text before it goes anywhere.
+ * 5. Output is repaired or refused after generation (`finalizeShareCopy`)
+ *    before Magic Copy pastes it. `validateGeneratedCopy` reports the same
+ *    guardrails as warnings for callers that show a review step.
  */
 
 import { platformConfig } from "./platforms.ts";
