@@ -8,23 +8,34 @@
   <!-- Content comes from a user-supplied link, so this page stays out of search results. -->
   <meta name="robots" content="noindex, nofollow" />
   <meta name="referrer" content="no-referrer" />
-  <meta name="theme-color" content="#000000" />
+  <meta name="theme-color" content="#080a0e" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Ctext x='32' y='42' font-family='-apple-system,sans-serif' font-size='26' font-weight='700' fill='%230071e3' text-anchor='middle'%3E%E2%8C%A5V%3C/text%3E%3C/svg%3E" />
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     :root {
-      --bg: #000;
-      --surface: #0a0a0a;
-      --surface-2: #111;
+      --bg: #080a0e;
+      --surface: #0d1118;
+      --surface-2: #111720;
       --border: rgba(255,255,255,0.08);
       --text: #f5f5f7;
-      --text-2: rgba(245,245,247,0.6);
-      --text-3: rgba(245,245,247,0.35);
+      --text-2: #aeb8c7;
+      --text-3: #929eaf;
       --blue: #0071e3;
+      --blue-text: #4da3ff;
       --green: #30d158;
+      --amber: #ff9f0a;
       --radius: 16px;
     }
+
+    :focus-visible { outline: 2px solid #79baff; outline-offset: 4px; }
+    h1, h2 { text-wrap: balance; }
+    .skip-link {
+      position: fixed; top: -100px; left: 16px; z-index: 200;
+      padding: 10px 18px; border-radius: 980px; background: var(--blue); color: #fff;
+      font-size: 14px; font-weight: 500; text-decoration: none;
+    }
+    .skip-link:focus { top: 12px; }
 
     body {
       background: var(--bg);
@@ -44,21 +55,35 @@
       justify-content: space-between;
       padding: 0 40px;
       height: 60px;
-      background: rgba(0,0,0,0.8);
+      background: rgba(8,10,14,0.88);
       backdrop-filter: blur(20px);
       -webkit-backdrop-filter: blur(20px);
       border-bottom: 1px solid var(--border);
     }
 
     .nav-logo { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); text-decoration: none; }
-    .nav-back { font-size: 14px; color: var(--text-2); text-decoration: none; }
+    .nav-logo::before {
+      content: '⌥V';
+      display: inline-block;
+      margin-right: 10px;
+      padding: 3px 7px;
+      border: 1px solid #476181;
+      border-bottom-width: 3px;
+      border-radius: 6px;
+      color: #90c7ff;
+      font-size: 12px;
+      transition: transform 0.12s ease, border-bottom-width 0.12s ease;
+    }
+    .nav-logo:hover::before,
+    .nav-logo:focus-visible::before { transform: translateY(2px); border-bottom-width: 1px; }
+    .nav-back { font-size: 14px; color: var(--text-2); text-decoration: none; padding: 10px 4px; }
     .nav-back:hover { color: var(--text); }
 
     main { max-width: 720px; margin: 0 auto; padding: 110px 24px 100px; }
 
     .page-label {
       font-size: 13px; font-weight: 500; letter-spacing: 0.08em;
-      text-transform: uppercase; color: var(--blue); margin-bottom: 14px;
+      text-transform: uppercase; color: var(--blue-text); margin-bottom: 14px;
     }
 
     h1 { font-size: clamp(28px, 4.5vw, 40px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; margin-bottom: 16px; }
@@ -131,7 +156,7 @@
 
     .status { font-size: 14px; color: var(--text-3); min-height: 20px; }
     .status.ok { color: var(--green); }
-    .status.err { color: #ff9f0a; }
+    .status.err { color: var(--amber); }
 
     .notice {
       display: flex; gap: 10px; align-items: flex-start;
@@ -148,6 +173,10 @@
     footer a { color: var(--text-2); }
     footer a:hover { color: var(--text); }
 
+    @media (prefers-reduced-motion: reduce) {
+      .nav-logo::before { transition: none; }
+    }
+
     @media (max-width: 768px) {
       nav { padding: 0 20px; }
       main { padding-top: 90px; }
@@ -156,12 +185,14 @@
 </head>
 <body>
 
+  <a class="skip-link" href="#main">Skip to content</a>
+
   <nav>
     <a class="nav-logo" href="/">SuperPaste</a>
     <a class="nav-back" href="/">← superpaste.ai</a>
   </nav>
 
-  <main>
+  <main id="main">
     <div id="loading" class="center">
       <p>Loading this campaign…</p>
     </div>
@@ -197,7 +228,7 @@
 
         <div class="actions">
           <button type="button" id="copy" class="primary">Copy link</button>
-          <span id="status" class="status"></span>
+          <span id="status" class="status" role="status" aria-live="polite"></span>
         </div>
 
         <div class="notice">

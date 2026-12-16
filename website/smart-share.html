@@ -5,25 +5,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Smart Share Links — SuperPaste</title>
   <meta name="description" content="Define the message you want shared. Everyone who opens your link gets their own version of it, written for wherever they're posting." />
-  <meta name="theme-color" content="#000000" />
+  <meta name="theme-color" content="#080a0e" />
   <link rel="canonical" href="https://superpaste.ai/smart-share" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Ctext x='32' y='42' font-family='-apple-system,sans-serif' font-size='26' font-weight='700' fill='%230071e3' text-anchor='middle'%3E%E2%8C%A5V%3C/text%3E%3C/svg%3E" />
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     :root {
-      --bg: #000;
-      --surface: #0a0a0a;
-      --surface-2: #111;
+      --bg: #080a0e;
+      --surface: #0d1118;
+      --surface-2: #111720;
       --border: rgba(255,255,255,0.08);
       --text: #f5f5f7;
-      --text-2: rgba(245,245,247,0.6);
-      --text-3: rgba(245,245,247,0.35);
+      --text-2: #aeb8c7;
+      --text-3: #929eaf;
       --blue: #0071e3;
+      --blue-text: #4da3ff;
+      --blue-hover: #0077ed;
       --green: #30d158;
       --amber: #ff9f0a;
       --radius: 16px;
     }
+
+    :focus-visible { outline: 2px solid #79baff; outline-offset: 4px; }
+    h1, h2 { text-wrap: balance; }
+    .skip-link {
+      position: fixed; top: -100px; left: 16px; z-index: 200;
+      padding: 10px 18px; border-radius: 980px; background: var(--blue); color: #fff;
+      font-size: 14px; font-weight: 500; text-decoration: none;
+    }
+    .skip-link:focus { top: 12px; }
 
     body {
       background: var(--bg);
@@ -43,21 +54,35 @@
       justify-content: space-between;
       padding: 0 40px;
       height: 60px;
-      background: rgba(0,0,0,0.8);
+      background: rgba(8,10,14,0.88);
       backdrop-filter: blur(20px);
       -webkit-backdrop-filter: blur(20px);
       border-bottom: 1px solid var(--border);
     }
 
     .nav-logo { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); text-decoration: none; }
-    .nav-back { font-size: 14px; color: var(--text-2); text-decoration: none; }
+    .nav-logo::before {
+      content: '⌥V';
+      display: inline-block;
+      margin-right: 10px;
+      padding: 3px 7px;
+      border: 1px solid #476181;
+      border-bottom-width: 3px;
+      border-radius: 6px;
+      color: #90c7ff;
+      font-size: 12px;
+      transition: transform 0.12s ease, border-bottom-width 0.12s ease;
+    }
+    .nav-logo:hover::before,
+    .nav-logo:focus-visible::before { transform: translateY(2px); border-bottom-width: 1px; }
+    .nav-back { font-size: 14px; color: var(--text-2); text-decoration: none; padding: 10px 4px; }
     .nav-back:hover { color: var(--text); }
 
     main { max-width: 800px; margin: 0 auto; padding: 110px 24px 100px; }
 
     .page-label {
       font-size: 13px; font-weight: 500; letter-spacing: 0.08em;
-      text-transform: uppercase; color: var(--blue); margin-bottom: 14px;
+      text-transform: uppercase; color: var(--blue-text); margin-bottom: 14px;
     }
 
     h1 { font-size: clamp(30px, 5vw, 44px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.12; margin-bottom: 18px; }
@@ -85,9 +110,10 @@
 
     .field { margin-bottom: 20px; }
     .field:last-child { margin-bottom: 0; }
-    label { display: block; font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+    fieldset.field { border: none; padding: 0; }
+    label, legend { display: block; font-size: 15px; font-weight: 600; margin-bottom: 6px; }
     .hint { font-size: 13px; color: var(--text-3); margin-bottom: 8px; }
-    .req { color: var(--blue); font-weight: 500; }
+    .req { color: var(--blue-text); font-weight: 500; }
 
     input[type="text"], input[type="url"], input[type="date"], textarea {
       width: 100%; font-family: inherit; font-size: 16px; line-height: 1.6;
@@ -95,11 +121,16 @@
       border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
       resize: vertical;
     }
-    input:focus, textarea:focus { outline: none; border-color: var(--blue); }
+    input:focus, textarea:focus {
+      outline: none;
+      border-color: var(--blue-text);
+      box-shadow: 0 0 0 3px rgba(0,113,227,0.35);
+    }
     textarea { min-height: 90px; }
     input[type="date"] { max-width: 220px; color-scheme: dark; }
 
-    .checks { display: flex; flex-wrap: wrap; gap: 8px; }
+    .checks { display: flex; flex-wrap: wrap; gap: 8px; min-height: 42px; align-items: center; }
+    .platforms-loading { font-size: 14px; color: var(--text-3); }
     .check {
       display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
       padding: 8px 14px; font-size: 15px; border-radius: 999px;
@@ -156,6 +187,10 @@
     footer a { color: var(--text-2); }
     footer a:hover { color: var(--text); }
 
+    @media (prefers-reduced-motion: reduce) {
+      .nav-logo::before { transition: none; }
+    }
+
     @media (max-width: 768px) {
       nav { padding: 0 20px; }
       main { padding-top: 90px; }
@@ -164,12 +199,14 @@
 </head>
 <body>
 
+  <a class="skip-link" href="#main">Skip to content</a>
+
   <nav>
     <a class="nav-logo" href="/">SuperPaste</a>
     <a class="nav-back" href="/">← superpaste.ai</a>
   </nav>
 
-  <main>
+  <main id="main">
     <div class="page-label">Smart Share Links</div>
     <h1>Share the message, not the copy.</h1>
     <p class="lede">Write down what you want people to get across. Everyone who opens your link gets their own version of it, written for whichever platform they're posting to.</p>
@@ -227,11 +264,11 @@
 
       <h2>Where people can share it</h2>
       <div class="card">
-        <div class="field">
-          <label>Supported platforms <span class="req">pick at least one</span></label>
+        <fieldset class="field">
+          <legend>Supported platforms <span class="req">pick at least one</span></legend>
           <div class="hint">Only these appear as options to whoever opens your link.</div>
-          <div class="checks" id="platforms"></div>
-        </div>
+          <div class="checks" id="platforms"><span class="platforms-loading">Loading platforms…</span></div>
+        </fieldset>
 
         <div class="field">
           <label for="expires">Expiration date</label>
@@ -242,9 +279,10 @@
 
       <div class="actions">
         <button type="submit" id="create" class="primary">Create share link</button>
-        <span id="status" class="status"></span>
+        <button type="button" id="retry-platforms" class="hidden">Retry loading platforms</button>
+        <span id="status" class="status" role="status" aria-live="polite"></span>
       </div>
-      <div id="errors" class="errors"></div>
+      <div id="errors" class="errors" role="alert"></div>
     </form>
 
     <div id="result" class="hidden">
@@ -255,7 +293,7 @@
         <div class="actions">
           <button type="button" id="copy-link" class="primary">Copy link</button>
           <button type="button" id="open-link">Open it yourself</button>
-          <span id="link-status" class="status"></span>
+          <span id="link-status" class="status" role="status" aria-live="polite"></span>
         </div>
         <div class="notice">
           <span class="notice-icon" aria-hidden="true">ⓘ</span>
@@ -443,7 +481,8 @@
         el('result').classList.remove('hidden');
         el('preview-wrap').classList.remove('hidden');
         status(el('status'), 'Link ready.', 'ok');
-        el('result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        var reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        el('result').scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'nearest' });
       }).catch(function () {
         el('create').disabled = false;
         status(el('status'), "Couldn't reach SuperPaste. Check your connection.", 'err');
@@ -465,16 +504,33 @@
 
     // --- Boot --------------------------------------------------------------
 
-    fetch(API + '/platforms')
-      .then(function (response) { return response.json(); })
-      .then(function (data) {
-        PLATFORMS = data.platforms || [];
-        renderPlatformChecks();
-      })
-      .catch(function () {
-        status(el('status'), "Couldn't load the platform list. Reload the page.", 'err');
-        el('create').disabled = true;
-      });
+    function loadPlatforms() {
+      el('retry-platforms').classList.add('hidden');
+      el('create').disabled = true;
+      status(el('status'), '');
+      var host = el('platforms');
+      host.innerHTML = '<span class="platforms-loading">Loading platforms…</span>';
+
+      fetch(API + '/platforms')
+        .then(function (response) {
+          if (!response.ok) throw new Error('status ' + response.status);
+          return response.json();
+        })
+        .then(function (data) {
+          PLATFORMS = data.platforms || [];
+          renderPlatformChecks();
+          el('create').disabled = false;
+        })
+        .catch(function () {
+          host.innerHTML = '<span class="platforms-loading">Platform list unavailable.</span>';
+          status(el('status'), "Couldn't load the platform list. Try again.", 'err');
+          el('retry-platforms').classList.remove('hidden');
+          el('create').disabled = true;
+        });
+    }
+
+    el('retry-platforms').addEventListener('click', loadPlatforms);
+    loadPlatforms();
   })();
   </script>
 

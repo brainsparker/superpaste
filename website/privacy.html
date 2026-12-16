@@ -5,20 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Privacy Policy — SuperPaste</title>
   <meta name="description" content="SuperPaste's privacy policy: one screenshot per hotkey press, never stored, never used for training. What we process and why." />
-  <meta name="theme-color" content="#000000" />
+  <meta name="theme-color" content="#080a0e" />
   <link rel="canonical" href="https://superpaste.ai/privacy" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Ctext x='32' y='42' font-family='-apple-system,sans-serif' font-size='26' font-weight='700' fill='%230071e3' text-anchor='middle'%3E%E2%8C%A5V%3C/text%3E%3C/svg%3E" />
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     :root {
-      --bg: #000;
-      --surface-2: #111;
+      --bg: #080a0e;
+      --surface: #0d1118;
+      --surface-2: #111720;
       --border: rgba(255,255,255,0.08);
       --text: #f5f5f7;
-      --text-2: rgba(245,245,247,0.6);
+      --text-2: #aeb8c7;
+      --text-3: #929eaf;
       --blue: #0071e3;
+      --blue-text: #4da3ff;
+      --green: #30d158;
     }
+
+    :focus-visible { outline: 2px solid #79baff; outline-offset: 4px; }
+    h1, h2 { text-wrap: balance; }
+    .skip-link {
+      position: fixed; top: -100px; left: 16px; z-index: 200;
+      padding: 10px 18px; border-radius: 980px; background: var(--blue); color: #fff;
+      font-size: 14px; font-weight: 500; text-decoration: none;
+    }
+    .skip-link:focus { top: 12px; }
 
     body {
       background: var(--bg);
@@ -38,7 +51,7 @@
       justify-content: space-between;
       padding: 0 40px;
       height: 60px;
-      background: rgba(0,0,0,0.8);
+      background: rgba(8,10,14,0.88);
       backdrop-filter: blur(20px);
       -webkit-backdrop-filter: blur(20px);
       border-bottom: 1px solid var(--border);
@@ -52,10 +65,30 @@
       text-decoration: none;
     }
 
+    .nav-logo::before {
+      content: '⌥V';
+      display: inline-block;
+      margin-right: 10px;
+      padding: 3px 7px;
+      border: 1px solid #476181;
+      border-bottom-width: 3px;
+      border-radius: 6px;
+      color: #90c7ff;
+      font-size: 12px;
+      transition: transform 0.12s ease, border-bottom-width 0.12s ease;
+    }
+
+    .nav-logo:hover::before,
+    .nav-logo:focus-visible::before {
+      transform: translateY(2px);
+      border-bottom-width: 1px;
+    }
+
     .nav-back {
       font-size: 14px;
       color: var(--text-2);
       text-decoration: none;
+      padding: 10px 4px;
     }
 
     .nav-back:hover { color: var(--text); }
@@ -71,7 +104,7 @@
       font-weight: 500;
       letter-spacing: 0.08em;
       text-transform: uppercase;
-      color: var(--blue);
+      color: var(--blue-text);
       margin-bottom: 16px;
     }
 
@@ -124,6 +157,10 @@
     footer a { color: var(--text-2); }
     footer a:hover { color: var(--text); }
 
+    @media (prefers-reduced-motion: reduce) {
+      .nav-logo::before { transition: none; }
+    }
+
     @media (max-width: 768px) {
       nav { padding: 0 20px; }
     }
@@ -131,12 +168,14 @@
 </head>
 <body>
 
+  <a class="skip-link" href="#main">Skip to content</a>
+
   <nav>
     <a class="nav-logo" href="/">SuperPaste</a>
     <a class="nav-back" href="/">← Back to superpaste.ai</a>
   </nav>
 
-  <main>
+  <main id="main">
     <div class="page-label">Legal</div>
     <h1>Privacy Policy</h1>
     <p class="updated">Last updated: July 1, 2026</p>
